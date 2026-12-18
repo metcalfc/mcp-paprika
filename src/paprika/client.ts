@@ -54,6 +54,7 @@ import { CircuitOpenError } from "../utils/errors.js";
 import { SILENT_LOG, toMessage } from "../utils/log.js";
 import { AuthResponseSchema } from "./auth-response.js";
 import { PaprikaAPIError, PaprikaAuthError, PaprikaError } from "./errors.js";
+import { type LocalReadSource, statusKeyForPath } from "./local-app-source.js";
 import { computeRecipeHash } from "./recipe-hash.js";
 
 const AUTH_URL = "https://paprikaapp.com/api/v1/account/login/";
@@ -284,14 +285,26 @@ export class PaprikaClient {
   private readonly retryPolicy: RetryPolicy;
   private readonly breakerPolicy: CircuitBreakerPolicy;
   private readonly resilience: IPolicy<IRetryContext, never>;
+  private readonly local: LocalReadSource | undefined;
+  /**
+   * Resources the app database is current for, as of the last `getSyncStatus` (local
+   * app mode, ADR-0030): only these are read locally. Empty until the first status
+   * read, so nothing is served from a database not yet checked against the server.
+   */
+  private localCurrent: ReadonlySet<string> = new Set();
 
   constructor(
     private readonly email: string,
     private readonly password: string,
     log?: Logger,
-    opts?: { readonly recipeFetchConcurrency?: number },
+    opts?: {
+      readonly recipeFetchConcurrency?: number;
+      /** Answers GETs from the Paprika app's database instead of the network (ADR-0030). */
+      readonly local?: LocalReadSource;
+    },
   ) {
     this.log = log ?? SILENT_LOG;
+    this.local = opts?.local;
 
     // Cold-start sync fetches recipes N+1 (listRecipes then getRecipe per recipe),
     // throttled by this bulkhead. Configurable so a large library can go faster (#174);
@@ -510,7 +523,35 @@ export class PaprikaClient {
   getSyncStatus(): ResultAsync<Readonly<Record<string, unknown>>, PaprikaClientError> {
     // Values stay `unknown`: the driver keeps the numeric counters and ignores the rest,
     // so one odd key (a null for a resource the account lacks) can't disable gating.
-    return this.request("GET", `${API_BASE}/status/`, z.record(z.string(), z.unknown()));
+    return this.request("GET", `${API_BASE}/status/`, z.record(z.string(), z.unknown())).map((status) => {
+      this.localCurrent = this.local ? this.currentResources(this.local, status) : new Set();
+      return status;
+    });
+  }
+
+  /**
+   * Local app mode: the resources whose counter the app has applied equals the
+   * server's, so the app holds exactly what a network read would return. A resource
+   * the app is behind on (an edit from another device, or our own write, not yet
+   * synced down) is read over the network until the app catches up: serving it stale
+   * would let a whole-object save overwrite the newer server copy.
+   */
+  private currentResources(local: LocalReadSource, status: Readonly<Record<string, unknown>>): ReadonlySet<string> {
+    return local.appliedRevisions().match(
+      (applied) => {
+        const current = new Set<string>();
+        const behind: string[] = [];
+        for (const [key, counter] of Object.entries(status)) {
+          if (typeof counter !== "number") continue;
+          if (applied[key] === counter) current.add(key);
+          else behind.push(key);
+        }
+        if (behind.length > 0)
+          this.log.info({ behind }, "paprika app is behind the server; reading those over the network");
+        return current;
+      },
+      () => new Set<string>(),
+    );
   }
 
   listPantry(): ResultAsync<Array<PantryItem>, PaprikaClientError> {
@@ -762,6 +803,21 @@ export class PaprikaClient {
     schema: ZodType<T, unknown>,
     body?: FormData | URLSearchParams,
   ): ResultAsync<T, PaprikaClientError> {
+    // Local app mode (ADR-0030): a GET the app database can answer never reaches the
+    // network. Its payload takes the same schema parse as a server `{ result }`.
+    const path = url.slice(API_BASE.length);
+    const key = method === "GET" ? statusKeyForPath(path) : undefined;
+    const local = key !== undefined && this.localCurrent.has(key) ? this.local?.read(path) : undefined;
+    if (local !== undefined) {
+      return local.match(
+        (result) => {
+          const parsed = schema.safeParse(result);
+          return parsed.success ? okAsync(parsed.data) : errAsync(toClientError(parsed.error, url));
+        },
+        (e) => errAsync(new PaprikaAPIError(e.message, e.status ?? 500, url)),
+      );
+    }
+
     const execute = async (ctx: IRetryContext): Promise<T> => {
       const attempt = ctx.attempt + 1;
       const t0 = performance.now();

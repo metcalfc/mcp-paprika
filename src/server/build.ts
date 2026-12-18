@@ -7,6 +7,7 @@ import type { PaprikaConfig } from "../utils/config.js";
 import type { Notifier } from "./notifier.js";
 
 import { PaprikaClient } from "../paprika/client.js";
+import { DEFAULT_PAPRIKA_APP_DB, LocalAppSource } from "../paprika/local-app-source.js";
 import { setDiagLogTarget } from "../telemetry/scope.js";
 import { BRANDING, iconSvgDataUri } from "../utils/branding.js";
 import { unwrapAtBoot } from "../utils/errors.js";
@@ -67,12 +68,34 @@ export async function buildInfraBase(
     config.paprika.email,
     config.paprika.password,
     log.child({ component: "paprika-client" }),
-    { recipeFetchConcurrency: config.sync.recipeFetchConcurrency },
+    { recipeFetchConcurrency: config.sync.recipeFetchConcurrency, ...openLocalAppSource(config, log) },
   );
   unwrapAtBoot(await client.authenticate(), "paprika authentication");
   log.info("authenticated with paprika");
 
   return { log, client, cacheDir: getCacheDir() };
+}
+
+/**
+ * Local app mode (ADR-0030): validates the Paprika app database when configured. Any
+ * problem is logged and leaves the client on the network, never fails boot: the API
+ * path is always a correct (if heavier) fallback.
+ */
+function openLocalAppSource(config: PaprikaConfig, log: Logger): { local?: LocalAppSource } {
+  const setting = config.sync.localAppDb;
+  if (setting === undefined) return {};
+  const dbPath = setting === "auto" ? DEFAULT_PAPRIKA_APP_DB : setting;
+  const component = log.child({ component: "local-app-source" });
+  return LocalAppSource.open(dbPath, component).match(
+    (local) => {
+      log.info({ dbPath }, "local app mode: reading from the Paprika app database");
+      return { local };
+    },
+    (reason) => {
+      log.warn({ dbPath, reason }, "local app mode unavailable, syncing over the network");
+      return {};
+    },
+  );
 }
 
 /**
