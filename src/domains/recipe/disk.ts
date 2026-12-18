@@ -19,8 +19,27 @@ import { RecipeStoredSchema } from "./types.js";
 // index is a flat uid → hash map.
 const RecipeIndexSchema = z.record(z.string(), z.string());
 
+// Format marker stored as a reserved key in recipes/index.json. Bump it whenever the
+// cached recipe blobs must be re-fetched because the stored shape gained data only a
+// fresh fetch can supply. An index without the current marker loads as empty, so the
+// next sync re-fetches every recipe. v2: recipes carry `extra` (unmodeled wire fields
+// such as Paprika 4's cookbook_uid / nutrition), which older blobs lack; saving one of
+// those would erase the fields server-side.
+const INDEX_FORMAT_KEY = "__format";
+const INDEX_FORMAT = "2";
+
 export class RecipeDiskCache extends DiskCache<Recipe> {
   private readonly _hashes: Map<string, string> = new Map();
+  private _currentFormat = false;
+
+  /**
+   * Whether `init` found an index written in the current cache format. False on a
+   * cold start, a corrupt index, or one predating the format marker; the caller
+   * must not treat the hydrated blobs as write-safe until a sync has replaced them.
+   */
+  get isCurrentFormat(): boolean {
+    return this._currentFormat;
+  }
 
   constructor(opts: { readonly subdir: string; readonly log?: Logger }) {
     super({
@@ -59,9 +78,18 @@ export class RecipeDiskCache extends DiskCache<Recipe> {
           this.log.warn({ path: indexPath }, "schema mismatch on recipes index.json, resetting to empty index");
           return;
         }
-        for (const [uid, hash] of Object.entries(result.data)) {
+        const { [INDEX_FORMAT_KEY]: format, ...hashes } = result.data;
+        if (format !== INDEX_FORMAT) {
+          this.log.info(
+            { path: indexPath, format: format ?? null, expected: INDEX_FORMAT },
+            "recipes index.json predates the current cache format, re-syncing all recipes",
+          );
+          return;
+        }
+        for (const [uid, hash] of Object.entries(hashes)) {
           this._hashes.set(uid, hash);
         }
+        this._currentFormat = true;
       });
   }
 
@@ -126,7 +154,7 @@ export class RecipeDiskCache extends DiskCache<Recipe> {
       // Always rewrite the recipes index. `remove()` may have mutated _hashes
       // without leaving anything in _pending, so "pending was empty" doesn't
       // mean "index is up to date." The file is small; this is cheap.
-      const obj: Record<string, string> = {};
+      const obj: Record<string, string> = { [INDEX_FORMAT_KEY]: INDEX_FORMAT };
       for (const [uid, hash] of this._hashes) obj[uid] = hash;
       const tmpPath = join(this._subdir, `.index-${Date.now().toString()}.tmp`);
       return this._writeFileAtomic(tmpPath, JSON.stringify(obj, null, 2)).andThen(() =>

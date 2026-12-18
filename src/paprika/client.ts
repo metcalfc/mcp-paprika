@@ -151,6 +151,9 @@ const PHOTO_DOWNLOAD_SCHEMA = z.object({ photo_url: z.string().min(1) }).loose()
 
 function recipeToApiPayload(recipe: Readonly<Recipe>): Record<string, unknown> {
   return {
+    // Unmodeled wire fields first (Paprika 4's cookbook_uid, nutrition, …), echoed
+    // verbatim so a save never erases them; every modeled field below overrides.
+    ...recipe.extra,
     uid: recipe.uid,
     hash: recipe.hash,
     name: recipe.name,

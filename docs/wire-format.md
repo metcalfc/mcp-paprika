@@ -107,6 +107,13 @@ in-memory store backed by the disk cache is what makes this safe: it is the
 authoritative pre-image to merge onto, so the server never receives a body that
 silently drops the fields the caller did not mention.
 
+The same rule covers fields we don't model at all. Paprika 4 added recipe keys
+(`cookbook_uid`, `nutrition`, `servings_min`/`servings_max`,
+`prep_minutes`/`cook_minutes`/`total_minutes`, `metadata_version`). The recipe
+schema keeps any unmodeled key in `Recipe.extra`, and the save path echoes those
+keys back verbatim, so a write never erases data that a newer client owns. See
+[ADR-0028](adr/0028-preserve-unmodeled-recipe-fields.md).
+
 One field bucks "send everything": the macOS client omits the pantry item's
 `notes` field from its POST bodies, so the write path matches that omission
 rather than the entity's full read shape. That kind of asymmetry is exactly what
