@@ -25,7 +25,7 @@ import { MealSchema } from "../../../src/domains/meal/types.js";
 import { PantryItemUidSchema } from "../../../src/domains/pantry/ids.js";
 import { PantryItemSchema } from "../../../src/domains/pantry/types.js";
 import { CategorySchema } from "../../../src/domains/recipe/category/types.js";
-import { RecipeSchema } from "../../../src/domains/recipe/types.js";
+import { RecipeSchema, RecipeWireObjectSchema } from "../../../src/domains/recipe/types.js";
 import { PaprikaClient } from "../../../src/paprika/client.js";
 import { makeSnakeCaseMealType } from "../../domains/meal-type/__fixtures__/meal-types.js";
 import { makeSnakeCaseMeal } from "../../domains/meal/__fixtures__/meals.js";
@@ -109,7 +109,7 @@ describe("wire-shape drift detection", () => {
     it("RecipeSchema accepts all fields from GET individual recipe (plus deleted)", () => {
       const f = refFixture("GET individual recipe (full 28-field shape)");
       const wireGetKeys = Object.keys((f.responseBody as { result: Record<string, unknown> }).result).sort();
-      const schemaKeys = schemaInputKeys(RecipeSchema);
+      const schemaKeys = Object.keys(RecipeWireObjectSchema.shape).sort();
       // GET responses omit `deleted` for live recipes; the schema carries it with
       // optional().default(false) so the empty-trash POST can set it and the sync
       // layer can read it — same pattern as MealTypeSchema/aisles/grocery (#125).
@@ -222,6 +222,46 @@ describe("wire-shape drift detection", () => {
       // POST (false on create/update, true when emptying trash), and we need it to
       // hard-delete. Our keys now match the capture exactly, with no omission.
       expect(payloadKeys).toEqual(wirePostKeys.sort());
+    });
+
+    it("saveRecipe echoes unmodeled wire fields (Paprika 4) verbatim, modeled fields winning", async () => {
+      // Shape observed on a live Paprika 4 account (2026-12-18): every recipe carries
+      // these keys, which RecipeSchema doesn't model. Dropping them on save would erase
+      // the recipe's cookbook, structured nutrition, and minute/servings ranges.
+      const paprika4 = {
+        cook_minutes: 25,
+        cookbook_uid: "a1b2c3d4-cookbook",
+        metadata_version: 3,
+        nutrition: { calories: 410, protein_g: 22 },
+        prep_minutes: 10,
+        servings_max: 6,
+        servings_min: 4,
+        total_minutes: 35,
+      };
+      const recipe = RecipeSchema.parse(makeSnakeCaseRecipe("P4-FAKE", paprika4)) as Recipe;
+      expect(recipe.extra).toEqual(paprika4);
+      // The unmodeled keys live only in `extra`, never as stray top-level fields.
+      expect(Object.keys(recipe)).not.toContain("cookbook_uid");
+
+      let body: Record<string, unknown> | null = null;
+      server.use(
+        http.post(AUTH_URL, () => HttpResponse.json({ result: { token: "fake" } })),
+        http.post(`${API_BASE}/recipe/:uid/`, async ({ request }) => {
+          const formData = await request.formData();
+          const dataBlob = formData.get("data") as Blob;
+          body = JSON.parse(gunzipSync(Buffer.from(await dataBlob.arrayBuffer())).toString()) as Record<
+            string,
+            unknown
+          >;
+          return HttpResponse.json({ result: true });
+        }),
+      );
+
+      const client = new PaprikaClient("test@example.com", "password");
+      // An `extra` entry colliding with a modeled key must not override the model.
+      await client.saveRecipe({ ...recipe, name: "Renamed", extra: { ...recipe.extra, name: "stale" } });
+
+      expect(body).toMatchObject({ ...paprika4, name: "Renamed" });
     });
 
     it("hard-delete (empty trash) has same shape as trash with both in_trash + deleted true", () => {

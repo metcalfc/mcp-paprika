@@ -145,6 +145,51 @@ describe("RecipeDiskCache", () => {
       expect(index[recipe.uid]).toBe("my-hash");
     });
 
+    it("flush stamps the index with the current format marker", async () => {
+      const cache = makeRecipeCache(tmp.dir());
+      await cache.init();
+      await cache.put(makeRecipe());
+      await cache.flush();
+
+      const index = JSON.parse(await readFile(join(tmp.dir(), "recipes", "index.json"), "utf-8")) as Record<
+        string,
+        string
+      >;
+      expect(index["__format"]).toBe("2");
+    });
+
+    it("a current-format index survives a restart: nothing is re-fetched", async () => {
+      const first = makeRecipeCache(tmp.dir());
+      await first.init();
+      const recipe = makeRecipe({ hash: "h1" });
+      await first.put(recipe);
+      await first.flush();
+
+      const second = makeRecipeCache(tmp.dir());
+      await second.init();
+      const diff = second.diff([{ uid: recipe.uid, hash: "h1" }])._unsafeUnwrap();
+      expect(diff).toEqual({ added: [], changed: [], removed: [] });
+      expect(second.isCurrentFormat).toBe(true);
+    });
+
+    it("a pre-marker index loads empty, so the next sync re-fetches every recipe", async () => {
+      // Blobs cached before recipes carried `extra` lack Paprika 4's unmodeled fields;
+      // saving one would erase them server-side, so they must be re-fetched.
+      const seed = makeRecipeCache(tmp.dir());
+      await seed.init();
+      const recipe = makeRecipe({ hash: "h1" });
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(join(tmp.dir(), "recipes", "index.json"), JSON.stringify({ [recipe.uid]: "h1" }));
+
+      const cache = makeRecipeCache(tmp.dir());
+      await cache.init();
+      const diff = cache.diff([{ uid: recipe.uid, hash: "h1" }])._unsafeUnwrap();
+      expect(diff.added).toEqual([recipe.uid]);
+      expect(diff.removed).toEqual([]);
+      // Not write-safe until re-synced: the module must not mark the store synced.
+      expect(cache.isCurrentFormat).toBe(false);
+    });
+
     it("no .tmp file remains in the recipes dir after a successful flush", async () => {
       const cache = makeRecipeCache(tmp.dir());
       await cache.init();

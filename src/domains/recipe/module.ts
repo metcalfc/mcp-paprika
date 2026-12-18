@@ -134,7 +134,10 @@ register(
       unwrapAtBoot(await recipeCache.init(), "recipe cache init");
       const cachedRecipes = unwrapAtBoot(await recipeCache.getAll(), "recipe cache hydrate");
       for (const recipe of cachedRecipes) recipeStore.set(recipe);
-      if (cachedRecipes.length > 0) recipeStore.markSynced();
+      // A cache from an older format (no current `__format` marker) is served for reads
+      // only after the re-sync it triggers: its blobs lack `extra`, so letting a write
+      // tool save one before then would erase Paprika 4 fields server-side (ADR-0028).
+      if (cachedRecipes.length > 0 && recipeCache.isCurrentFormat) recipeStore.markSynced();
 
       const categoryStore = new CategoryStore({ pendingWriteTtlMs });
       const categoryCache = new DiskCacheImpl<Category>({
