@@ -1,6 +1,7 @@
 import type { SyncContribution } from "../../../kernel/sync.js";
 import type { RecipeState } from "../module.js";
 
+import { storeGate } from "../../../kernel/sync.js";
 import { syncReplaceAllEntity } from "../../../paprika/sync.js";
 import { categoriesEqual } from "../category/types.js";
 
@@ -24,6 +25,7 @@ import { categoriesEqual } from "../category/types.js";
 export function categoriesSync(state: RecipeState): SyncContribution<RecipeState, never> {
   return {
     tier: "reference",
+    gate: storeGate("categories", state.category.store),
     reconcile: (ctx) =>
       syncReplaceAllEntity({
         fetch: () => ctx.infra.client.listCategories(),

@@ -36,6 +36,7 @@ function makeTestConfig(): PaprikaConfig {
   // discover/photo-gen gates). A cast keeps the test free of the full
   // schema — the historical test convention (cf. makeAppContext's `{} as …` casts).
   return {
+    paprika: { email: "test@example.com", password: "password" },
     transport: "stdio",
     sync: { enabled: true, pendingWriteTtl: 60_000, interval: 60_000, recipeFetchConcurrency: 4 },
     // The schema default: `upload_recipe_photo`'s `{ path }` source disabled.

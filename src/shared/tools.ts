@@ -193,7 +193,9 @@ export function imageResult(text: string, jpeg: Buffer, structuredContent?: Reco
  * already succeeded, so a failure here is LOCAL divergence (cache/store).
  * Telling the agent the write itself failed would invite a harmful retry (a
  * duplicate write). HOW the divergence resolves differs by sync strategy:
- * replace-all entities genuinely reload every cycle (`selfHealing` default),
+ * a replace-all entity reloads on the next cycle (`selfHealing` default): the
+ * POST that preceded the failed commit moved Paprika's change counter, so the
+ * status gate (ADR-0029) lets that entity's reconcile through,
  * but recipes sync by diffing the hash index that `RecipeDiskCache.put()`
  * already advanced before the failed flush — the next diff believes the local
  * copy is current, so a recipe's tools pass `selfHealing: false` and the

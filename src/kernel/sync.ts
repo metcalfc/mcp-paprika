@@ -1,5 +1,5 @@
 import { context, SpanStatusCode, trace, ValueType } from "@opentelemetry/api";
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 import type { Logger } from "pino";
 
 import type { CacheError } from "../cache/disk-cache.js";
@@ -45,6 +45,8 @@ export interface SyncContribution<State, Deps extends DomainId> {
   readonly tier: SyncTier;
   reconcile(ctx: BootCtx<State, Deps>): ResultAsync<AnySyncResult | void, SyncError>;
   sweep?(): number;
+  /** Lets the driver skip this reconcile when Paprika reports nothing changed. */
+  readonly gate?: StatusGate;
 }
 
 /** Kernel-facing erased sync contribution (the `State`/`Deps` generics gone). */
@@ -52,7 +54,64 @@ export interface ErasedSync {
   readonly tier: SyncTier;
   reconcile(ctx: ErasedBootCtx): ResultAsync<AnySyncResult | void, SyncError>;
   sweep?(): number;
+  readonly gate?: StatusGate;
 }
+
+/**
+ * Ties a reconcile to its Paprika change counter (`GET /sync/status/`). The driver
+ * skips the reconcile when the counter equals the one it last applied AND the store
+ * is already populated, so a quiet library costs a status read (plus the cheap recipe
+ * hash list, which stays ungated) instead of a list fetch per entity. `isSynced` is the
+ * safety leg: a cold or wiped store always reconciles, whatever the counter says.
+ * `hasPendingWrites` keeps a store whose shielded local writes hid the server's state
+ * from being recorded as current. See docs/adr/0029-status-gated-sync.md.
+ */
+export interface StatusGate {
+  /** The `/sync/status/` key, which Paprika names after the list endpoint. */
+  readonly statusKey: string;
+  isSynced(): boolean;
+  /**
+   * Whether the store still holds local writes that sync shields from the server copy.
+   * While it does, a successful reconcile has NOT applied the server's state for those
+   * rows, so its counter isn't recorded and the next cycle reconciles again.
+   */
+  hasPendingWrites(): boolean;
+}
+
+/**
+ * The gate for a reconcile over one entity store: synced once the store has loaded,
+ * pending while it shields local writes. A store without pending-write tracking (the
+ * grocery-ingredient catalog) never has any.
+ */
+export function storeGate(
+  statusKey: string,
+  store: { readonly hasSynced: boolean; readonly pendingWriteCount?: number },
+): StatusGate {
+  return {
+    statusKey,
+    isSynced: () => store.hasSynced,
+    hasPendingWrites: () => (store.pendingWriteCount ?? 0) > 0,
+  };
+}
+
+/** What the gate remembers durably: applied counters plus when an ungated sync last completed. */
+export interface AppliedSyncState {
+  readonly counters: ReadonlyMap<string, number>;
+  /** Epoch ms of the last fully ungated, fully successful cycle; `null` if none yet. */
+  readonly lastFullSyncAt: number | null;
+}
+
+/** Persists {@link AppliedSyncState}, so a restart doesn't re-fetch everything. */
+export interface AppliedCounterStore {
+  save(state: AppliedSyncState): ResultAsync<void, unknown>;
+}
+
+/**
+ * How often a cycle ignores the gate and reconciles everything. The hedge against any
+ * case the counters miss (a counter that moves before its list does, a cache damaged
+ * behind the driver's back): whatever it is, it heals within a day.
+ */
+export const FULL_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /** What started a sync cycle — a telemetry label, not a behavioral input. */
 export type SyncTrigger = "boot" | "interval";
@@ -115,6 +174,31 @@ interface SyncDriverDeps {
   /** Flushes every module cache; a cycle reports results only once this succeeds. */
   readonly flushAll: () => ResultAsync<void, CacheError>;
   readonly log: Logger;
+  /**
+   * Paprika's change counters. Optional, and any failure (or a malformed answer)
+   * degrades the cycle to an ungated full sync, today's behavior.
+   */
+  readonly fetchStatus?: () => ResultAsync<unknown, unknown>;
+  /**
+   * The persisted gate state, loaded by `buildKernel` BEFORE any store hydrates: counters
+   * loaded later could vouch for data a concurrent process committed after this one's
+   * stores were read from disk. Absent means nothing applied yet (every gate reconciles).
+   */
+  readonly initialApplied?: AppliedSyncState;
+  /** Where gate state persists across restarts; without it, it lives in memory only. */
+  readonly appliedCounters?: AppliedCounterStore;
+  /** Clock, injectable for tests. */
+  readonly now?: () => number;
+}
+
+/** Narrows a `/sync/status/` answer to a counter map, or `undefined` if it isn't one. */
+function asCounters(status: unknown): ReadonlyMap<string, number> | undefined {
+  if (typeof status !== "object" || status === null || Array.isArray(status)) return undefined;
+  const counters = new Map<string, number>();
+  for (const [key, value] of Object.entries(status)) {
+    if (typeof value === "number") counters.set(key, value);
+  }
+  return counters;
 }
 
 /**
@@ -136,7 +220,99 @@ export function buildSyncDriver({
   modules,
   flushAll,
   log,
+  fetchStatus,
+  initialApplied,
+  appliedCounters,
+  now = Date.now,
 }: SyncDriverDeps): (trigger?: SyncTrigger) => Promise<SyncCycle> {
+  // Status gating state (ADR-0029). `applied` holds the counter each gated reconcile last
+  // applied durably; `cycleStatus` is this cycle's snapshot, read once at its start;
+  // `landed` stages counters of gated reconciles that applied the server's state this
+  // cycle, committed into `applied` only after a successful flush. The driver assumes one
+  // cycle at a time (the sync loop never overlaps `syncOnce`).
+  const applied = new Map(initialApplied?.counters ?? []);
+  let lastFullSyncAt = initialApplied?.lastFullSyncAt ?? null;
+  let dirty = false; // `applied`/`lastFullSyncAt` changed since the last successful save
+  let cycleStatus: ReadonlyMap<string, number> | undefined;
+  let fullSync = false; // this cycle ignores the gate
+  let gatedFailures = 0;
+  let statusWarned = false;
+  const landed = new Map<string, number>();
+  let skipped = 0;
+
+  const gateRun =
+    (gate: StatusGate, run: () => ResultAsync<AnySyncResult | void, SyncError>) =>
+    (): ResultAsync<AnySyncResult | void, SyncError> => {
+      const counter = cycleStatus?.get(gate.statusKey);
+      if (!fullSync && counter !== undefined && applied.get(gate.statusKey) === counter && gate.isSynced()) {
+        skipped++;
+        return okAsync(undefined);
+      }
+      return run()
+        .map((result) => {
+          // Record the counter read at cycle START, not a fresher one: a change that lands
+          // mid-cycle bumps the counter past this value, so the next cycle re-fetches it.
+          // Skip recording while local writes are shielded: those rows still hold our
+          // version, not the server's, so the next cycle must reconcile them again.
+          if (counter !== undefined && !gate.hasPendingWrites()) landed.set(gate.statusKey, counter);
+          return result;
+        })
+        .mapErr((err) => {
+          gatedFailures++;
+          return err;
+        });
+    };
+
+  /** Snapshots this cycle's counters and decides whether it's a full sync. Never fails. */
+  const beginCycle = async (): Promise<void> => {
+    landed.clear();
+    skipped = 0;
+    gatedFailures = 0;
+    fullSync = lastFullSyncAt === null || now() - lastFullSyncAt >= FULL_SYNC_INTERVAL_MS;
+    const statusUnavailable = (err: unknown): undefined => {
+      // Warn once per process; a persistent condition would otherwise notify every cycle.
+      if (statusWarned) log.debug({ err }, "sync status unavailable; syncing every entity");
+      else log.warn({ err }, "sync status unavailable; syncing every entity");
+      statusWarned = true;
+      return undefined;
+    };
+    if (fetchStatus === undefined) {
+      cycleStatus = undefined;
+      return;
+    }
+    try {
+      cycleStatus = await fetchStatus().match(
+        (status) => asCounters(status) ?? statusUnavailable(new Error("malformed status response")),
+        statusUnavailable,
+      );
+    } catch (err) {
+      // A throwing (not err-returning) status source must still degrade, not abort.
+      cycleStatus = statusUnavailable(err);
+    }
+  };
+
+  /** After a successful flush: make this cycle's gate state durable. Best-effort. */
+  const commitCounters = async (): Promise<void> => {
+    for (const [key, counter] of landed) {
+      if (applied.get(key) !== counter) {
+        applied.set(key, counter);
+        dirty = true;
+      }
+    }
+    if (fullSync && gatedFailures === 0) {
+      lastFullSyncAt = now();
+      dirty = true;
+    }
+    if (!dirty || appliedCounters === undefined) return;
+    (await appliedCounters.save({ counters: applied, lastFullSyncAt })).match(
+      () => {
+        dirty = false;
+      },
+      // Stays dirty, so the next cycle retries; meanwhile a restart just costs a full sync.
+      (err) => log.warn({ err }, "could not persist applied sync counters"),
+    );
+  };
+
   const syncOrder = [...modules].sort((a, z) => (a.id === "recipe" ? -1 : 0) - (z.id === "recipe" ? -1 : 0));
   type RunSync = () => ResultAsync<AnySyncResult | void, SyncError>;
   const referenceSyncs: Array<RunSync> = [];
@@ -170,9 +346,10 @@ export function buildSyncDriver({
               return result;
             }),
         );
-      if (sync.tier === "reference") referenceSyncs.push(run);
-      else if (sync.tier === "core") coreSyncs.push(run);
-      else additiveSyncs.push(run);
+      const gated: RunSync = sync.gate === undefined ? run : gateRun(sync.gate, run);
+      if (sync.tier === "reference") referenceSyncs.push(gated);
+      else if (sync.tier === "core") coreSyncs.push(gated);
+      else additiveSyncs.push(gated);
       if (sync.sweep !== undefined) sweepers.push(sync.sweep);
     }
   }
@@ -238,6 +415,7 @@ export function buildSyncDriver({
       // rejects the underlying promise): syncOnce's never-throws promise is
       // load-bearing for the interval loop and boot.
       try {
+        await beginCycle();
         // Reference catalogs first, best-effort: a catalog fetch failure degrades to the
         // last-good in-memory catalog (consumers resolve names at read time and gate on
         // hasSynced) rather than aborting the primary data sync below.
@@ -282,7 +460,10 @@ export function buildSyncDriver({
         // a flush error) aborts the cycle. Returning the partially accumulated
         // `results` for an aborted, un-flushed cycle would count changes for state
         // that never became durable — return `[]` instead.
-        return (await flushAll()).match(
+        const flushed = await flushAll();
+        await flushed.match(commitCounters, async () => undefined);
+        if (skipped > 0) log.debug({ skipped }, "skipped reconciles whose sync status was unchanged");
+        return flushed.match(
           () => {
             let swept = 0;
             for (const sweep of sweepers) swept += sweep();

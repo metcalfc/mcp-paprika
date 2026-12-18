@@ -2,6 +2,7 @@ import type { SyncContribution } from "../../../kernel/sync.js";
 import type { MenuItemSyncResult } from "../../../paprika/sync-types.js";
 import type { MenuState } from "../module.js";
 
+import { storeGate } from "../../../kernel/sync.js";
 import { syncReplaceAllEntity } from "../../../paprika/sync.js";
 import { menuItemsEqual } from "../menu-item/types.js";
 
@@ -14,6 +15,7 @@ import { menuItemsEqual } from "../menu-item/types.js";
 export function menuItemsSync(state: MenuState): SyncContribution<MenuState, "recipe" | "meal-type"> {
   return {
     tier: "additive",
+    gate: storeGate("menuitems", state.items.store),
     reconcile: (ctx) => {
       ctx.infra.log.debug("fetching menu items");
       return syncReplaceAllEntity({

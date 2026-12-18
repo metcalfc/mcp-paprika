@@ -359,6 +359,7 @@ describe("upload_recipe_photo from a local path (config.photos.fileRoots)", () =
   const photoDir = mkdtempSync(join(tmpdir(), "upload-path-"));
   const kh = useKernelHarness<RecipeState>("recipe", {
     config: {
+      paprika: { email: "test@example.com", password: "password" },
       transport: "stdio",
       sync: { enabled: true, pendingWriteTtl: 60_000, interval: 60_000, recipeFetchConcurrency: 4 },
       photos: { fileRoots: [photoDir] },

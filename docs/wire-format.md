@@ -112,6 +112,17 @@ One field bucks "send everything": the macOS client omits the pantry item's
 rather than the entity's full read shape. That kind of asymmetry is exactly what
 the capture corpus exists to pin down.
 
+## Change counters: `GET /sync/status/`
+
+`/sync/status/` returns one integer per sync resource, keyed by the list endpoint's
+name (`recipes`, `groceries`, `meals`, …, plus Paprika 4's `cookbooks`,
+`pantrylocations` and `recipesearches`). A counter increments when its resource
+changes, so an unchanged counter means the list would come back the same. The
+official clients read it once per sync run and skip unchanged resources; the sync
+driver does the same ([ADR-0029](adr/0029-status-gated-sync.md)). Observed on a live
+account on 2026-12-18; semantics corroborated by two independent captures
+(aarons22/paprika-tools, cRotermund/paprika-mcp-go).
+
 ## UID shapes: what the server mints and what it accepts
 
 The UID namespace is Paprika's, not ours, and the two halves of that — what the

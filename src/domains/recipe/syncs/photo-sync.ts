@@ -1,6 +1,7 @@
 import type { SyncContribution } from "../../../kernel/sync.js";
 import type { RecipeState } from "../module.js";
 
+import { storeGate } from "../../../kernel/sync.js";
 import { syncReplaceAllEntity } from "../../../paprika/sync.js";
 import { photosEqual } from "../photo/types.js";
 
@@ -13,6 +14,7 @@ import { photosEqual } from "../photo/types.js";
 export function photosSync(state: RecipeState): SyncContribution<RecipeState, never> {
   return {
     tier: "additive",
+    gate: storeGate("photos", state.photo.store),
     reconcile: (ctx) => {
       ctx.infra.log.debug("fetching photos");
       return syncReplaceAllEntity({

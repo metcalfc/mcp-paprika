@@ -3,6 +3,7 @@ import { ResultAsync } from "neverthrow";
 import type { SyncContribution } from "../../kernel/sync.js";
 import type { MealTypeState } from "./module.js";
 
+import { storeGate } from "../../kernel/sync.js";
 import { pruneOrphanCache } from "../../paprika/sync.js";
 
 /**
@@ -23,6 +24,7 @@ import { pruneOrphanCache } from "../../paprika/sync.js";
 export function mealTypeSync(state: MealTypeState): SyncContribution<MealTypeState, never> {
   return {
     tier: "reference",
+    gate: storeGate("mealtypes", state.store),
     reconcile: (ctx) => {
       const { store, cache } = ctx.state;
       return ctx.infra.client.listMealTypes().andThen((mealTypes) =>

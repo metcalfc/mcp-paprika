@@ -13,7 +13,7 @@ formats are shaped the way they are and how the reconstruction stays honest.
 | -------------------- | ------- | -------------------------------------------------------------------------------------------------- |
 | `menus.har.json`     | 14      | Menu CRUD, menuitem CRUD, multi-day menus, cascade deletes                                         |
 | `meals.har.json`     | 8       | Recipe meals, freeform meals, type changes, add-menu-to-planner                                    |
-| `reference.har.json` | 16      | Sync status catalog, mealtypes, startup sync GETs (groceries/pantry/aisles)                        |
+| `reference.har.json` | 16      | Sync status change counters, mealtypes, startup sync GETs (groceries/pantry/aisles)                |
 | `writes.har.json`    | 31      | Recipe CRUD + hard-delete, photo upload/delete, category CRUD, pantry CRUD, grocery list/item CRUD |
 
 ### Key wire format findings from `writes.har.json`
@@ -127,7 +127,7 @@ Or manually:
 
 1. Capture traffic with `scripts/capture-api.sh`
 2. Survey flows: `mitmdump -nr <file> -s scripts/decode-to-har.py`
-3. Write a `<capture>.comments.json` sidecar mapping each flow index to a descriptive comment string (or `"skip"` to drop noise like `/sync/status/`)
+3. Write a `<capture>.comments.json` sidecar mapping each flow index to a descriptive comment string (or `"skip"` to drop noise; keep `/sync/status/` flows that bracket a write, since they show which change counters it moved — see ADR-0029)
 4. Emit the sanitized HAR: `mitmdump -nr <file> -s scripts/decode-to-har.py --set comments=<json> --set out=docs/wire-captures/<entity>.har.json`. The script handles decompression, credential redaction, host normalization, and (critically) preserves native JSON value types byte-equivalently
 5. Run `pnpm generate:fixtures`
 

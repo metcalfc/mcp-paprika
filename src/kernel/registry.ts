@@ -15,6 +15,7 @@ import type { ToolDef, ToolSpec } from "./tool.js";
 
 import { getTracer } from "../telemetry/scope.js";
 import { errorTypeName, startOperation, tracePromise } from "../telemetry/trace-result.js";
+import { accountStamp, fileAppliedCounterStore } from "./applied-counters.js";
 import { buildSyncDriver } from "./sync.js";
 
 /**
@@ -86,8 +87,9 @@ export interface HasSynced {
 }
 
 /**
- * The universal seam every domain receives. `cacheDir` is a bare directory path, not
- * a shared cache root — each module builds its own `DiskCache` under it.
+ * The universal seam every domain receives. `cacheDir` is a bare directory path: each
+ * module builds its own `DiskCache` under it, and the kernel keeps one file of its own
+ * there, the sync status gate's `sync-status.json` (ADR-0029).
  */
 export interface Infra {
   readonly client: PaprikaClient;
@@ -402,6 +404,19 @@ export async function buildKernel(
     }
   };
 
+  // Status-gate state (ADR-0029), read BEFORE any store hydrates: had it been read
+  // after, a concurrent process sharing this cache dir could commit newer data and
+  // counters in between, and these counters would then vouch for data this process
+  // never loaded. Unreadable state is just "nothing applied yet" (a full sync).
+  const appliedStore = fileAppliedCounterStore(infra.cacheDir, accountStamp(infra.config.paprika.email));
+  const initialApplied = await appliedStore.load().match(
+    (state) => state,
+    (err) => {
+      infra.log.warn({ err }, "could not read sync status counters; the first sync fetches everything");
+      return undefined;
+    },
+  );
+
   // Phase 0 — construction (+ per-module cache hydration).
   await inBoot(async () => {
     for (const m of order) {
@@ -431,6 +446,9 @@ export async function buildKernel(
     modules: built.map((b) => ({ id: b.id, syncs: b.syncs, ctx: () => bootCtxOf(b) })),
     flushAll,
     log: infra.log.child({ component: "sync" }),
+    fetchStatus: () => infra.client.getSyncStatus(),
+    ...(initialApplied !== undefined ? { initialApplied } : {}),
+    appliedCounters: appliedStore,
   });
 
   // Boot: construct → run the INITIAL sync cycle → run the post-sync onIndexReady

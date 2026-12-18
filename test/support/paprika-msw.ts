@@ -38,6 +38,12 @@ export function paprikaSyncMockHandlers(): Array<HttpHandler> {
   ];
   return [
     http.post(PAPRIKA_AUTH_URL, () => HttpResponse.json({ result: { token: "test-token" } })),
+    // The sync driver's per-cycle change counters (ADR-0029). Every counter at 0;
+    // a test that boots twice against the same cache dir and needs the second boot to
+    // re-fetch should prepend its own handler with a bumped counter.
+    http.get(`${PAPRIKA_API_BASE}/status/`, () =>
+      HttpResponse.json({ result: Object.fromEntries(entities.map((e) => [e, 0])) }),
+    ),
     ...entities.map((e) => http.get(`${emptyList}${e}/`, () => HttpResponse.json({ result: [] }))),
   ];
 }
