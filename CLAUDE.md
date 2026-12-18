@@ -8,11 +8,11 @@
 
 ## Tech stack
 
-TypeScript 6 (ESM, `@tsconfig/strictest`) on Node.js 24 (mise-managed), pnpm via corepack. MCP via `@modelcontextprotocol/sdk`; HTTP via hono; validation via zod; errors via neverthrow; resilience via cockatiel; logging via pino; image normalization via sharp. The full dependency set lives in `package.json` and is not re-listed here. Ships as a distroless container (3-stage Dockerfile).
+TypeScript 6 (ESM, `@tsconfig/strictest`) on Node.js 26 (mise-managed), pnpm via `scripts/pnpm` (npx-pinned to `packageManager`; no corepack). MCP via `@modelcontextprotocol/sdk`; HTTP via hono; validation via zod; errors via neverthrow; resilience via cockatiel; logging via pino; image normalization via sharp. The full dependency set lives in `package.json` and is not re-listed here. Ships as a distroless container (3-stage Dockerfile).
 
 ## Commands
 
-`pnpm dev` · `pnpm build` · `pnpm test` · `pnpm typecheck` · `pnpm lint` · `pnpm format`. Full reference and dev setup: `CONTRIBUTING.md`.
+`pnpm dev` · `pnpm build` · `pnpm test` · `pnpm typecheck` · `pnpm lint` · `pnpm format`, run as `mise exec -- ./scripts/pnpm <cmd>` (there is no global `pnpm`). Full reference and dev setup: `CONTRIBUTING.md`.
 
 **Fresh git worktree:** run `pnpm install --ignore-scripts` once before anything else, or lefthook's `prepare` step (`lefthook install`) makes every `pnpm` / `git commit` / `git push` fail (mechanism in `CONTRIBUTING.md`).
 

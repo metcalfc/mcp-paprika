@@ -7,7 +7,7 @@ The human-developer workflow for mcp-paprika. Agent-facing guidance and the proj
 ## Setup
 
 - **Runtime:** Node.js 24, managed via mise (`mise install`).
-- **Package manager:** pnpm via corepack (`corepack enable`).
+- **Package manager:** pnpm, run as `./scripts/pnpm` (under `mise exec --` if mise isn't activated in your shell). The wrapper fetches the exact version in `package.json`'s `packageManager` via `npx`; this fork uses neither corepack (Node 26 no longer bundles it) nor a global pnpm. The git hooks call it the same way.
 - `pnpm install` pulls dependencies and runs `pnpm prepare`, which installs the lefthook git hooks. If you install dependencies another way, run `pnpm prepare` once so the hooks fire.
 - **In a fresh git worktree, run `pnpm install --ignore-scripts` once before anything else.** pnpm runs a deps-state check before each `run`/`exec`; an unrecorded state in a new worktree triggers an implicit `pnpm install` whose `prepare` step (`lefthook install`) fails because `core.hooksPath` already points at the main checkout's hooks — and that failure takes down the whole command, including every `git commit`/`git push` (the hooks shell out to `pnpm exec`). `--ignore-scripts` records the deps-state without re-running `prepare`. Don't touch `core.hooksPath` (it's shared with the main checkout).
 
@@ -62,7 +62,7 @@ GitHub Actions gate every PR and push to `main`: `ci.yml` (format check, lint, t
 
 ## Version sync
 
-- `packageManager` in `package.json` matches the corepack-managed pnpm version.
+- `packageManager` in `package.json` is the single pnpm version pin; `scripts/pnpm` reads it.
 - `engines.node` matches the Node version in `mise.toml`, which matches `node-version` in `.github/workflows/ci.yml`.
 
 ## Boundaries

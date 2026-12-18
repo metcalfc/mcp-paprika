@@ -1,3 +1,6 @@
+# Every command runs through `mise exec` (the pinned Node, even when mise isn't
+# activated in the shell or app running git) and scripts/pnpm (the pnpm version from
+# package.json, via npx; this fork uses neither corepack nor a global pnpm).
 pre-commit:
   # oxlint --fix and oxfmt --write both rewrite staged files, so they cannot run
   # in parallel without racing on the same paths. Run them sequentially via
@@ -8,7 +11,7 @@ pre-commit:
       priority: 1
       glob: "**/*.ts"
       stage_fixed: true
-      run: pnpm exec oxlint --fix --deny-warnings {staged_files}
+      run: mise exec -- ./scripts/pnpm exec oxlint --fix --deny-warnings {staged_files}
     oxfmt:
       priority: 2
       # "{,**/}" matches both root-level files and any nested path; a bare
@@ -16,7 +19,7 @@ pre-commit:
       # which then drift out of format until CI's whole-tree oxfmt --check.
       glob: "{,**/}*.{ts,json,md}"
       stage_fixed: true
-      run: pnpm exec oxfmt --write {staged_files}
+      run: mise exec -- ./scripts/pnpm exec oxfmt --write {staged_files}
     prettier-svelte:
       priority: 3
       # oxfmt does not recognize .svelte and silently skips it; prettier-plugin-svelte
@@ -26,16 +29,16 @@ pre-commit:
       # config) so oxfmt stays the sole formatter for everything that isn't .svelte.
       glob: "{,**/}*.svelte"
       stage_fixed: true
-      run: pnpm exec prettier --plugin prettier-plugin-svelte --write {staged_files}
+      run: mise exec -- ./scripts/pnpm exec prettier --plugin prettier-plugin-svelte --write {staged_files}
 
 commit-msg:
   commands:
     commitlint:
-      run: pnpm exec commitlint --edit {1}
+      run: mise exec -- ./scripts/pnpm exec commitlint --edit {1}
 
 pre-push:
   commands:
     typecheck:
-      run: pnpm typecheck
+      run: mise exec -- ./scripts/pnpm typecheck
     test:
-      run: pnpm test
+      run: mise exec -- ./scripts/pnpm test

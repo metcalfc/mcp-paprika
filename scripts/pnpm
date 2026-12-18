@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs the pnpm version pinned in package.json "packageManager", fetched via npx from
+# the npm registry. This fork doesn't use corepack (Node 26 no longer bundles it) and
+# keeps no global pnpm, so hooks and docs call this instead of a bare `pnpm`.
+# npx puts pnpm on PATH for its child, so scripts that call `pnpm …` themselves work.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+version=$(node -p "require('$here/../package.json').packageManager.split('@')[1].split('+')[0]")
+exec npx -y "pnpm@$version" "$@"
