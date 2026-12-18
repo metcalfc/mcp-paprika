@@ -384,9 +384,16 @@ export async function startHttp(config: PaprikaConfig, opts: StartHttpOptions = 
   // buildKernel's initial cycle — startup syncs twice. The cycle keeps the local cache
   // warm; its results are discarded (no resource-list notification to fan out).
   const loop = config.sync.enabled
-    ? runSyncLoop(async () => {
-        return (await kernel.syncOnce()).outcome;
-      }, config.sync.interval)
+    ? runSyncLoop(
+        async () => {
+          return (await kernel.syncOnce()).outcome;
+        },
+        config.sync.interval,
+        {
+          startAfter: kernel.initialSync,
+          pausedUntil: () => client.networkPausedUntil,
+        },
+      )
     : null;
   if (loop !== null) {
     log.info({ intervalMs: config.sync.interval }, "sync engine started");
@@ -675,6 +682,9 @@ export async function startHttp(config: PaprikaConfig, opts: StartHttpOptions = 
       const drain = async (): Promise<void> => {
         loop?.stop();
         authContext?.cleanup.stop();
+        // A warm boot's initial cycle may still be writing the cache (ADR-0031). It
+        // never rejects, and a paused client makes it fail fast.
+        await kernel.initialSync;
 
         const sessionSnapshot = [...sessions.entries()];
         await Promise.allSettled(sessionSnapshot.map(([, s]) => s.transport.close()));

@@ -141,3 +141,55 @@ describe("runSyncLoop", () => {
     expect(onCycle.mock.calls.length).toBe(1);
   });
 });
+
+describe("runSyncLoop rate-limit options (ADR-0031)", () => {
+  it("holds the first cycle until startAfter settles", async () => {
+    const onCycle = vi.fn().mockResolvedValue("ok");
+    let release = (): void => undefined;
+    const startAfter = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const handle = runSyncLoop(onCycle, 10_000, { startAfter });
+    await new Promise<void>((r) => setTimeout(r, 10));
+    expect(onCycle).not.toHaveBeenCalled();
+    release();
+    await new Promise<void>((r) => setTimeout(r, 10));
+    expect(onCycle).toHaveBeenCalledTimes(1);
+    handle.stop();
+  });
+
+  it("never starts if stopped before startAfter settles", async () => {
+    const onCycle = vi.fn().mockResolvedValue("ok");
+    let release = (): void => undefined;
+    const startAfter = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    runSyncLoop(onCycle, 10, { startAfter }).stop();
+    release();
+    await new Promise<void>((r) => setTimeout(r, 30));
+    expect(onCycle).not.toHaveBeenCalled();
+  });
+
+  it("holds even the first cycle while the client is paused", async () => {
+    const onCycle = vi.fn().mockResolvedValue("ok");
+    const pausedUntil = (): Date => new Date(Date.now() + 10_000);
+    const handle = runSyncLoop(onCycle, 10, { pausedUntil });
+    await new Promise<void>((r) => setTimeout(r, 30));
+    expect(onCycle).not.toHaveBeenCalled();
+    handle.stop();
+  });
+
+  it("sleeps through a rate-limit pause that starts after a cycle", async () => {
+    const onCycle = vi.fn().mockResolvedValue("ok");
+    let paused = false;
+    onCycle.mockImplementationOnce(async () => {
+      paused = true; // this cycle hit the 429
+      return "core_aborted";
+    });
+    const pausedUntil = (): Date | undefined => (paused ? new Date(Date.now() + 10_000) : undefined);
+    const handle = runSyncLoop(onCycle, 10, { pausedUntil });
+    await new Promise<void>((r) => setTimeout(r, 60));
+    expect(onCycle).toHaveBeenCalledTimes(1); // the first cycle, then the pause
+    handle.stop();
+  });
+});

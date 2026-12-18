@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { errAsync, okAsync, type ResultAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CacheError } from "../cache/disk-cache.js";
@@ -201,8 +201,36 @@ describe("status-gated sync", () => {
     expect(JSON.stringify(file)).not.toContain("test@example.com"); // stamped, not stored
 
     const restarted = harness();
-    await buildKernel(restarted.infra(), [fakeModule("things", [restarted.sync])]);
+    const kernel = await buildKernel(restarted.infra(), [fakeModule("things", [restarted.sync])]);
+    await kernel.initialSync; // a warm cache runs the initial cycle in the background
+    expect(restarted.getSyncStatus).toHaveBeenCalledTimes(1);
     expect(restarted.reconcile).not.toHaveBeenCalled();
+  });
+
+  it("waits for the initial cycle on a cold cache, but not on a warm one (ADR-0031)", async () => {
+    const cold = harness();
+    let release = (): void => undefined;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    cold.reconcile.mockImplementationOnce(() => okAsync(undefined)); // the cold boot's cycle
+    const first = await buildKernel(cold.infra(), [fakeModule("things", [cold.sync])]);
+    expect(cold.reconcile).toHaveBeenCalledTimes(1); // done before buildKernel returned
+    await first.initialSync;
+
+    const warm = harness();
+    warm.state.status = { things: 2 }; // changed since: the background cycle must reconcile
+    warm.reconcile.mockImplementationOnce(() => ResultAsync.fromSafePromise(blocked.then(() => undefined)));
+    const kernel = await buildKernel(warm.infra(), [fakeModule("things", [warm.sync])]);
+    let settled = false;
+    void kernel.initialSync.then(() => {
+      settled = true;
+    });
+    await new Promise<void>((r) => setTimeout(r, 10));
+    expect(settled).toBe(false); // buildKernel returned while the cycle is still running
+    release();
+    await kernel.initialSync;
+    expect(warm.reconcile).toHaveBeenCalledTimes(1);
   });
 
   it("distrusts persisted state written for a different account", async () => {

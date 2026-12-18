@@ -16,11 +16,31 @@ import type { SyncOutcome } from "../kernel/sync.js";
  * caller has already run the initial cycle at build time (the kernel's `buildKernel`
  * does), so the first loop iteration is a second sync. The loop is fire-and-forget
  * (not awaited), so it never blocks the transport's `connect()`.
+ *
+ * Two options keep it from adding load (ADR-0031): `startAfter` holds the first cycle
+ * until a background initial cycle has settled (cycles must not overlap), and
+ * `pausedUntil` stretches any wait to the end of the Paprika client's rate-limit pause,
+ * so a rate-limited loop sleeps instead of cycling against a client that would refuse.
  */
-export function runSyncLoop(onCycle: () => Promise<SyncOutcome>, intervalMs: number): { stop(): void } {
+export function runSyncLoop(
+  onCycle: () => Promise<SyncOutcome>,
+  intervalMs: number,
+  opts: { readonly startAfter?: Promise<void>; readonly pausedUntil?: () => Date | undefined } = {},
+): { stop(): void } {
   const ac = new AbortController();
   const { signal } = ac;
   void (async (): Promise<void> => {
+    await opts.startAfter;
+    if (signal.aborted) return;
+    // Don't open with a cycle the paused client would refuse (a 429 at boot).
+    const pausedAtStart = (opts.pausedUntil?.()?.getTime() ?? 0) - Date.now();
+    if (pausedAtStart > 0) {
+      try {
+        await scheduler.wait(pausedAtStart, { signal });
+      } catch {
+        return;
+      }
+    }
     let pace = BOOT_PACE;
     while (true) {
       let outcome: SyncOutcome = "contract_breach";
@@ -32,8 +52,9 @@ export function runSyncLoop(onCycle: () => Promise<SyncOutcome>, intervalMs: num
       }
       const next = nextSyncPace(pace, outcome, intervalMs);
       pace = next.pace;
+      const pausedMs = (opts.pausedUntil?.()?.getTime() ?? 0) - Date.now();
       try {
-        await scheduler.wait(next.delayMs, { signal });
+        await scheduler.wait(Math.max(next.delayMs, pausedMs), { signal });
       } catch {
         // `scheduler.wait` rejects only on abort (`stop()` was called) — exit the
         // loop. Exiting on any rejection (rather than rethrowing the non-abort

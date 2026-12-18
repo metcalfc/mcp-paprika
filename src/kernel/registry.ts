@@ -350,6 +350,13 @@ export interface Kernel {
    * every external caller is the interval path and takes the default.
    */
   syncOnce(trigger?: SyncTrigger): Promise<SyncCycle>;
+  /**
+   * Settles when the initial cycle and the post-sync hooks are done. Already settled for
+   * a cold cache, where `buildKernel` awaits them; with a warm cache they run in the
+   * background (ADR-0031), so the interval loop must start only after this settles (the
+   * sync driver assumes one cycle at a time). Never rejects.
+   */
+  readonly initialSync: Promise<void>;
 }
 
 interface Built {
@@ -452,14 +459,17 @@ export async function buildKernel(
   });
 
   // Boot: construct → run the INITIAL sync cycle → run the post-sync onIndexReady
-  // hook. The initial cycle gates the hook, so e.g. the vector index builds against
+  // hook. With a warm cache (a full sync has completed before), boot does not wait for
+  // the cycle: the stores already serve tools from disk, and a slow or rate-limited
+  // Paprika would otherwise hold the transport past the client's startup deadline
+  // (ADR-0031). A cold cache still waits, so tools never start against empty stores.
+  // The initial cycle gates the hook, so e.g. the vector index builds against
   // already-synced stores. The interval loop just calls `syncOnce` repeatedly. The
   // startup breadcrumb (#158) brackets the cycle: a failure logs `sync failed`
   // (error) from the driver in ./sync.ts.
-  infra.log.info("running initial sync");
   // The initial cycle's results are intentionally discarded — the interval driver
   // re-syncs immediately to keep the cache warm, and nothing consumes a cycle's results.
-  await inBoot(async () => {
+  const initialCycle = async (): Promise<void> => {
     await syncOnce("boot");
     // Span name kept verbatim as "boot.phase index" (pre-collapse dashboards key on it).
     await tracePromise(getTracer(), "boot.phase index", {}, async () => {
@@ -467,8 +477,23 @@ export async function buildKernel(
         if (b.onIndexReady !== undefined) await b.onIndexReady(bootCtxOf(b));
       }
     });
-  });
-  bootOp.end();
+  };
+  let initialSync: Promise<void>;
+  const lastFullSyncAt = initialApplied?.lastFullSyncAt;
+  if (lastFullSyncAt !== undefined && lastFullSyncAt !== null) {
+    infra.log.info("running initial sync in the background; serving the warm cache meanwhile");
+    // inBoot ends the boot span as an error on a throw; a hook failure here can no
+    // longer fail boot, so it is logged instead.
+    initialSync = inBoot(initialCycle).then(
+      () => bootOp.end(),
+      (err: unknown) => infra.log.error({ err }, "initial sync failed"),
+    );
+  } else {
+    infra.log.info("running initial sync");
+    await inBoot(initialCycle);
+    bootOp.end();
+    initialSync = Promise.resolve();
+  }
 
   return {
     registerAll(server: McpServer): void {
@@ -482,5 +507,6 @@ export async function buildKernel(
     },
     flushAll,
     syncOnce,
+    initialSync,
   };
 }

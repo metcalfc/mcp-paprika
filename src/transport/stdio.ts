@@ -74,9 +74,16 @@ export async function startStdio(config: PaprikaConfig): Promise<TransportHandle
   // with buildKernel's initial cycle — startup syncs twice. The cycle keeps the local
   // cache warm; its results are discarded (no resource-list notification to fan out).
   const loop = config.sync.enabled
-    ? runSyncLoop(async () => {
-        return (await kernel.syncOnce()).outcome;
-      }, config.sync.interval)
+    ? runSyncLoop(
+        async () => {
+          return (await kernel.syncOnce()).outcome;
+        },
+        config.sync.interval,
+        {
+          startAfter: kernel.initialSync,
+          pausedUntil: () => client.networkPausedUntil,
+        },
+      )
     : null;
   if (loop !== null) {
     tlog.info({ intervalMs: config.sync.interval }, "sync engine started");

@@ -30,7 +30,7 @@ The notifier needs the server, the server is registered after the kernel is buil
 
 ### The sync loop keeps the cache warm; it consumes no cycle results
 
-The kernel's `syncOnce` (`../kernel/sync.ts`) returns the cycle's `outcome` and the `AnySyncResult[]` of a completed cycle. The interval loop re-runs `syncOnce` to keep the in-memory stores warm against remote changes, and paces its next wait from the outcome (`nextSyncPace`, a pure state machine: a `core_partial` cycle, and the boot window, retry after `PARTIAL_RETRY_MS` until an `ok` or `MAX_CONVERGING_MISSES` zero-progress passes in a row; a steady loop always waits the full interval). There is no client-facing notification, because the surface has no resources to refresh (ADR-0026); the `Notifier` carries only `loggingMessage`.
+The kernel's `syncOnce` (`../kernel/sync.ts`) returns the cycle's `outcome` and the `AnySyncResult[]` of a completed cycle. The interval loop re-runs `syncOnce` to keep the in-memory stores warm against remote changes, and paces its next wait from the outcome (`nextSyncPace`, a pure state machine: a `core_partial` cycle, and the boot window, retry after `PARTIAL_RETRY_MS` until an `ok` or `MAX_CONVERGING_MISSES` zero-progress passes in a row; a steady loop always waits the full interval). The loop takes `startAfter` (the kernel's `initialSync`, so it never overlaps a background boot cycle) and `pausedUntil` (the Paprika client's rate-limit pause, which stretches any wait; ADR-0031). There is no client-facing notification, because the surface has no resources to refresh (ADR-0026); the `Notifier` carries only `loggingMessage`.
 
 ### The index-event seam (`IndexEventEmitter`) crosses a non-edge
 
@@ -38,7 +38,7 @@ Recipe writes and the recipe/category reconciles emit `recipe-changed`/`recipe-r
 
 ### Startup logging is level-gated; SIGINT/SIGTERM writes raw stderr
 
-`buildInfraBase` logs `mcp-paprika starting` and `buildKernel` logs `running initial sync` at `info`; `MCP_LOG_LEVEL=warn`+ silently suppresses them. The signal handler in `src/index.ts` bypasses the structured logger (it may not be built yet, or already torn down) — one of the three sanctioned `process.stderr.write` exceptions (with `src/transport/stdio.ts` and `src/telemetry/bootstrap.ts`), because stdout carries the stdio wire.
+`buildInfraBase` logs `mcp-paprika starting` and `buildKernel` logs `running initial sync` (or `running initial sync in the background…` for a warm cache) at `info`; `MCP_LOG_LEVEL=warn`+ silently suppresses them. The signal handler in `src/index.ts` bypasses the structured logger (it may not be built yet, or already torn down) — one of the three sanctioned `process.stderr.write` exceptions (with `src/transport/stdio.ts` and `src/telemetry/bootstrap.ts`), because stdout carries the stdio wire.
 
 ### Feature tools register unconditionally
 

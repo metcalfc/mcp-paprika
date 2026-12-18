@@ -53,7 +53,7 @@ import { traceResultAsync } from "../telemetry/trace-result.js";
 import { CircuitOpenError } from "../utils/errors.js";
 import { SILENT_LOG, toMessage } from "../utils/log.js";
 import { AuthResponseSchema } from "./auth-response.js";
-import { PaprikaAPIError, PaprikaAuthError, PaprikaError } from "./errors.js";
+import { PaprikaAPIError, PaprikaAuthError, PaprikaError, PaprikaRateLimitedError } from "./errors.js";
 import { type LocalReadSource, statusKeyForPath } from "./local-app-source.js";
 import { computeRecipeHash } from "./recipe-hash.js";
 
@@ -107,7 +107,31 @@ class TokenExpiredError extends Error {
   }
 }
 
-const RETRYABLE_STATUSES = new Set([429, 500, 502, 503]);
+// 429 is deliberately absent: a rate limit pauses the client instead (ADR-0031).
+const RETRYABLE_STATUSES = new Set([500, 502, 503]);
+
+/** How long a 429 pauses network calls when Paprika sends no usable Retry-After. */
+export const DEFAULT_RATE_LIMIT_PAUSE_MS = 15 * 60 * 1000;
+const MIN_RATE_LIMIT_PAUSE_MS = 30 * 1000;
+const MAX_RATE_LIMIT_PAUSE_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * The pause a 429 asks for: its Retry-After (delta-seconds or an HTTP date), clamped to
+ * [30s, 6h], or {@link DEFAULT_RATE_LIMIT_PAUSE_MS} when absent or unparseable.
+ */
+export function rateLimitPauseMs(retryAfter: string | null, now: number): number {
+  let ms: number | undefined;
+  if (retryAfter !== null && retryAfter.trim() !== "") {
+    const value = retryAfter.trim();
+    if (/^\d+$/.test(value)) ms = Number(value) * 1000;
+    else {
+      const at = Date.parse(value);
+      if (!Number.isNaN(at)) ms = at - now;
+    }
+  }
+  if (ms === undefined) return DEFAULT_RATE_LIMIT_PAUSE_MS;
+  return Math.min(Math.max(ms, MIN_RATE_LIMIT_PAUSE_MS), MAX_RATE_LIMIT_PAUSE_MS);
+}
 
 /**
  * Normalize whatever escapes the resilience stack into the public error union
@@ -292,6 +316,15 @@ export class PaprikaClient {
    * read, so nothing is served from a database not yet checked against the server.
    */
   private localCurrent: ReadonlySet<string> = new Set();
+  /**
+   * Epoch ms before which no request goes to Paprika (ADR-0031): set by a 429, so a
+   * rate-limited account sees nothing more from us until the limit has had time to lift.
+   */
+  private rateLimitedUntil = 0;
+  /** The login in flight, shared so concurrent callers make one request between them. */
+  private loginInFlight: ResultAsync<void, PaprikaClientError> | undefined;
+  /** Whether a login has been tried: a request with no token after one logs in first. */
+  private loginAttempted = false;
 
   constructor(
     private readonly email: string,
@@ -372,11 +405,58 @@ export class PaprikaClient {
     observeBulkhead("paprika", this._recipesBulkhead);
   }
 
+  /**
+   * When the current rate-limit pause ends (ADR-0031), or `undefined` when the client may
+   * call Paprika now. The sync loop sleeps through it instead of cycling.
+   */
+  get networkPausedUntil(): Date | undefined {
+    return Date.now() < this.rateLimitedUntil ? new Date(this.rateLimitedUntil) : undefined;
+  }
+
+  /** The error for a call made during a rate-limit pause, or `undefined` outside one. */
+  private pausedError(url: string): PaprikaRateLimitedError | undefined {
+    const until = this.networkPausedUntil;
+    return until === undefined ? undefined : new PaprikaRateLimitedError(url, until);
+  }
+
+  /** Starts (or extends) the pause a 429 asks for, and returns the error to fail with. */
+  private rateLimited(response: Response, url: string): PaprikaRateLimitedError {
+    const now = Date.now();
+    const until = now + rateLimitPauseMs(response.headers.get("retry-after"), now);
+    if (until > this.rateLimitedUntil) this.rateLimitedUntil = until;
+    const pausedUntil = new Date(this.rateLimitedUntil);
+    this.log.warn(
+      { url, retryAfter: response.headers.get("retry-after"), pausedUntil: pausedUntil.toISOString() },
+      "paprika rate limit (429); pausing all paprika requests and serving the local cache",
+    );
+    return new PaprikaRateLimitedError(url, pausedUntil);
+  }
+
+  /**
+   * Logs in. Concurrent calls share one login request: after a rate-limited boot, every
+   * request that finds no token waits on the same login instead of each sending its own.
+   */
   authenticate(): ResultAsync<void, PaprikaClientError> {
+    if (this.loginInFlight !== undefined) return this.loginInFlight;
+    this.loginAttempted = true;
+    const login = this.login();
+    this.loginInFlight = login;
+    const clear = (): void => {
+      if (this.loginInFlight === login) this.loginInFlight = undefined;
+    };
+    return login.map(clear).mapErr((e) => {
+      clear();
+      return e;
+    });
+  }
+
+  private login(): ResultAsync<void, PaprikaClientError> {
     // One authentication attempt. Classifies failures the same way request()
     // does so the shared retry policy can tell transient blips (retry) from a
     // real auth rejection (fail fast).
     const attempt = async (): Promise<void> => {
+      const paused = this.pausedError(AUTH_URL);
+      if (paused !== undefined) throw paused;
       let response: Response;
       try {
         response = await fetch(AUTH_URL, {
@@ -395,7 +475,9 @@ export class PaprikaClient {
 
       if (!response.ok) {
         // Transient upstream failures (5xx / 429) are worth retrying; a real
-        // auth rejection (401/403, bad credentials) is not — fail fast.
+        // auth rejection (401/403, bad credentials) is not — fail fast. A 429 pauses
+        // the client and is never retried (ADR-0031).
+        if (response.status === 429) throw this.rateLimited(response, AUTH_URL);
         if (RETRYABLE_STATUSES.has(response.status)) {
           throw new TransientHTTPError(response.status);
         }
@@ -822,6 +904,8 @@ export class PaprikaClient {
       const attempt = ctx.attempt + 1;
       const t0 = performance.now();
 
+      const paused = this.pausedError(url);
+      if (paused !== undefined) throw paused;
       this.log.debug({ method, url, attempt }, "paprika request start");
 
       const headers: Record<string, string> = {};
@@ -852,6 +936,7 @@ export class PaprikaClient {
       const status = response.status;
 
       if (!response.ok) {
+        if (status === 429) throw this.rateLimited(response, url);
         if (RETRYABLE_STATUSES.has(status)) {
           // Don't log here — onRetry hook will emit the warn when cockatiel retries.
           throw new TransientHTTPError(status);
@@ -898,7 +983,13 @@ export class PaprikaClient {
     // The throw-based cockatiel protocol ends here: one resilience-governed run,
     // converted onto the Result rail, with the 401 token-refresh retry expressed
     // as an orElse re-run instead of a catch + rethrow ladder.
-    const run = (): ResultAsync<T, unknown> => ResultAsync.fromPromise(this.resilience.execute(execute), (e) => e);
+    // A boot that started rate-limited has no token (ADR-0031): log in once, shared by
+    // every caller, before sending, rather than collecting a 401 per request first.
+    const run = (): ResultAsync<T, unknown> =>
+      (this.token === null && this.loginAttempted
+        ? this.authenticate().mapErr((e): unknown => e)
+        : okAsync<void, unknown>(undefined)
+      ).andThen(() => ResultAsync.fromPromise(this.resilience.execute(execute), (e) => e));
 
     // The LOGICAL operation span: one per request() call, covering every retry
     // attempt, the backoff waits between them, and the 401 re-auth re-run — the
@@ -913,9 +1004,8 @@ export class PaprikaClient {
       () =>
         run().orElse((error) => {
           if (error instanceof TokenExpiredError) {
-            if (!this.token) {
-              return errAsync(new PaprikaAuthError("Authentication required (HTTP 401)"));
-            }
+            // No token is a boot that started while Paprika was rate-limiting the login
+            // (ADR-0031): log in now, the same way an expired token is renewed.
             return this.authenticate().andThen(() =>
               run().mapErr((retryError) =>
                 retryError instanceof TokenExpiredError
