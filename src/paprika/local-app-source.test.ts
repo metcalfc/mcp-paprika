@@ -29,8 +29,8 @@ function buildDb(opts: { drop?: string } = {}): DatabaseSync {
   if (opts.drop !== undefined) return db; // layout-only: the rows below use every column
   db.exec(`
     INSERT INTO ZCOOKBOOK (Z_PK, ZUID) VALUES (1, 'BOOK-1');
-    INSERT INTO ZRECIPECATEGORY (Z_PK, Z_OPT, ZUID, ZNAME, ZORDERFLAG, ZPARENT, ZSTATUS) VALUES
-      (1, 1, 'CAT-B', 'Dinner', 2, NULL, 'unmodified'), (2, 1, 'CAT-A', 'Soup', 1, 1, 'unmodified');
+    INSERT INTO ZRECIPECATEGORY (Z_PK, Z_OPT, ZUID, ZNAME, ZORDERFLAG, ZPARENT, ZCOOKBOOK, ZSTATUS) VALUES
+      (1, 1, 'CAT-B', 'Dinner', 2, NULL, NULL, 'unmodified'), (2, 1, 'CAT-A', 'Soup', 1, 1, 1, 'unmodified');
     INSERT INTO ZRECIPE (Z_PK, Z_OPT, ZUID, ZNAME, ZINGREDIENTS, ZDIRECTIONS, ZSYNCHASH, ZSTATUS, ZRATING,
       ZINTRASH, ZISPINNED, ZONFAVORITES, ZCREATED, ZCOOKBOOK, ZPREPMINUTES, ZSERVINGSMIN, ZPHOTO) VALUES
       (1, 3, 'R1', 'Soup', 'water', 'boil', 'HASH1', 'unmodified', 4, 0, 1, 0, ${coreData(2018, 9, 4, 9, 16, 5)}, 1, 10, 2.5, 'p.jpg'),
@@ -103,6 +103,7 @@ describe("LocalAppSource", () => {
       photo: "p.jpg",
       photo_large: null,
       photo_url: null,
+      image_url: null,
       cookbook_uid: "BOOK-1",
       prep_minutes: 10,
       servings_min: 2.5,
@@ -129,6 +130,7 @@ describe("LocalAppSource", () => {
       name: "Soup",
       order_flag: 1,
       parent_uid: "CAT-B",
+      cookbook_uid: "BOOK-1",
     });
     expect(read(source, "/groceries/")).toEqual([
       {
@@ -143,6 +145,7 @@ describe("LocalAppSource", () => {
         quantity: "2",
         instruction: "",
         recipe: null,
+        recipe_uid: null,
         separate: false,
       },
     ]);

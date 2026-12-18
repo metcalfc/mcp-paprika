@@ -116,7 +116,7 @@ export const REQUIRED_COLUMNS: Readonly<Record<string, ReadonlyArray<string>>> =
     "ZSERVINGSMAX",
   ],
   Z_15CATEGORIES: ["Z_15RECIPES", "Z_16CATEGORIES"],
-  ZRECIPECATEGORY: ["Z_PK", "Z_OPT", "ZUID", "ZNAME", "ZORDERFLAG", "ZPARENT", "ZSTATUS"],
+  ZRECIPECATEGORY: ["Z_PK", "Z_OPT", "ZUID", "ZNAME", "ZORDERFLAG", "ZPARENT", "ZCOOKBOOK", "ZSTATUS"],
   ZCOOKBOOK: ["Z_PK", "ZUID"],
   ZRECIPEPHOTO: ["Z_PK", "Z_OPT", "ZUID", "ZFILENAME", "ZRECIPEUID", "ZORDERFLAG", "ZNAME", "ZPHOTOHASH", "ZSTATUS"],
   ZGROCERYAISLE: ["Z_PK", "Z_OPT", "ZUID", "ZNAME", "ZORDERFLAG", "ZSTATUS"],
@@ -280,12 +280,14 @@ export class LocalAppSource implements LocalReadSource {
     "/categories/": (db) =>
       this.rows(
         db,
-        `SELECT c.*, p.ZUID AS PARENTUID FROM ZRECIPECATEGORY c LEFT JOIN ZRECIPECATEGORY p ON p.Z_PK = c.ZPARENT`,
+        `SELECT c.*, p.ZUID AS PARENTUID, k.ZUID AS COOKBOOKUID FROM ZRECIPECATEGORY c
+         LEFT JOIN ZRECIPECATEGORY p ON p.Z_PK = c.ZPARENT LEFT JOIN ZCOOKBOOK k ON k.Z_PK = c.ZCOOKBOOK`,
       ).map((r) => ({
         uid: str(r["ZUID"]),
         name: str(r["ZNAME"]),
         order_flag: num(r["ZORDERFLAG"]) ?? 0,
         parent_uid: strOrNull(r["PARENTUID"]),
+        cookbook_uid: strOrNull(r["COOKBOOKUID"]),
       })),
     "/groceryaisles/": (db) =>
       this.rows(db, `SELECT * FROM ZGROCERYAISLE`).map((r) => ({
@@ -323,6 +325,8 @@ export class LocalAppSource implements LocalReadSource {
         quantity: str(r["ZQUANTITY"]),
         instruction: str(r["ZINSTRUCTION"]),
         recipe: strOrNull(r["ZRECIPENAME"]),
+        // The app keeps only the recipe name, not its uid; the server sends null here too.
+        recipe_uid: null,
         separate: bool(r["ZSEPARATE"]),
       })),
     "/meals/": (db) =>
@@ -438,7 +442,7 @@ export class LocalAppSource implements LocalReadSource {
       total_time: str(r["ZTOTALTIME"]),
       source: str(r["ZSOURCE"]),
       source_url: str(r["ZSOURCEURL"]),
-      image_url: str(r["ZIMAGEURL"]),
+      image_url: strOrNull(r["ZIMAGEURL"]),
       photo: strOrNull(r["ZPHOTO"]),
       photo_hash: strOrNull(r["ZPHOTOHASH"]),
       photo_large: strOrNull(r["ZPHOTOLARGE"]),
