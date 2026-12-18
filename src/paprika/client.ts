@@ -501,6 +501,18 @@ export class PaprikaClient {
     return this.request("GET", `${API_BASE}/photos/`, z.array(PhotoSchema));
   }
 
+  /**
+   * Paprika's per-resource change counters (`recipes`, `groceries`, `meals`, …), one
+   * per sync list endpoint and named the same. A counter moves whenever its resource
+   * changes, so an unchanged counter means a list fetch would return what we already
+   * hold. The official clients poll this to skip downloads; the sync driver does too.
+   */
+  getSyncStatus(): ResultAsync<Readonly<Record<string, unknown>>, PaprikaClientError> {
+    // Values stay `unknown`: the driver keeps the numeric counters and ignores the rest,
+    // so one odd key (a null for a resource the account lacks) can't disable gating.
+    return this.request("GET", `${API_BASE}/status/`, z.record(z.string(), z.unknown()));
+  }
+
   listPantry(): ResultAsync<Array<PantryItem>, PaprikaClientError> {
     return this.request("GET", `${API_BASE}/pantry/`, z.array(PantryItemSchema));
   }

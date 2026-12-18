@@ -147,6 +147,7 @@ describe("MCP Server end-to-end round-trip", () => {
     expect(firstContent).toBeDefined();
     expect(firstContent?.type).toBe("text");
     expect(typeof (firstContent as { type: string; text: string }).text).toBe("string");
+    expect((firstContent as { type: string; text: string }).text).not.toContain("not yet synced");
   });
 
   it("registers no paprika:// content resources (tools + widgets surface, ADR-0026)", async () => {
@@ -192,6 +193,10 @@ describe("MCP Server end-to-end round-trip", () => {
     const listText = firstContent?.text ?? "";
     expect(typeof listText).toBe("string");
     expect(listText.toLowerCase()).toContain("pantry"); // Should mention pantry
+    // The seeded data must actually be there: a server whose boot sync failed still
+    // answers, but with "not yet synced", which would otherwise pass the line above.
+    expect(listText).not.toContain("not yet synced");
+    expect(listText).toContain("Flour");
 
     // Test read_pantry_item by ingredient
     const getResult = await client.callTool({

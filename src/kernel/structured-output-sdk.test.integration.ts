@@ -66,12 +66,15 @@ beforeEach(async () => {
   ]) {
     server.use(http.get(`${API_BASE}/${path}/`, () => HttpResponse.json({ result: [] })));
   }
+  // The sync driver's change counters (ADR-0029); unmocked, it would reach the real API.
+  server.use(http.get(`${API_BASE}/status/`, () => HttpResponse.json({ result: {} })));
 });
 afterEach(async () => {
   await tmp.teardown();
 });
 
 const KERNEL_TEST_CONFIG = {
+  paprika: { email: "test@example.com", password: "password" },
   transport: "stdio",
   sync: { enabled: true, pendingWriteTtl: 60_000, interval: 60_000, recipeFetchConcurrency: 4 },
 } as unknown as PaprikaConfig;

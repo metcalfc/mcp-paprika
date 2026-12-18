@@ -1,6 +1,7 @@
 import type { SyncContribution } from "../../kernel/sync.js";
 import type { MealState } from "./module.js";
 
+import { storeGate } from "../../kernel/sync.js";
 import { syncReplaceAllEntity } from "../../paprika/sync.js";
 import { mealsEqual } from "./types.js";
 
@@ -17,6 +18,7 @@ import { mealsEqual } from "./types.js";
 export function mealSync(state: MealState): SyncContribution<MealState, never> {
   return {
     tier: "additive",
+    gate: storeGate("meals", state.store),
     reconcile: (ctx) =>
       syncReplaceAllEntity({
         fetch: () => ctx.infra.client.listMeals(),

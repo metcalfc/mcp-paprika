@@ -3,6 +3,7 @@ import { ResultAsync } from "neverthrow";
 import type { SyncContribution } from "../../kernel/sync.js";
 import type { AisleState } from "./module.js";
 
+import { storeGate } from "../../kernel/sync.js";
 import { pruneOrphanCache } from "../../paprika/sync.js";
 
 /**
@@ -19,6 +20,7 @@ import { pruneOrphanCache } from "../../paprika/sync.js";
 export function aisleSync(state: AisleState): SyncContribution<AisleState, never> {
   return {
     tier: "reference",
+    gate: storeGate("groceryaisles", state.store),
     reconcile: (ctx) => {
       const { store, cache } = ctx.state;
       return ctx.infra.client.listAisles().andThen((aisles) =>

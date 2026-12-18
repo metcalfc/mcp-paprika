@@ -66,6 +66,7 @@ interface IMockPaprikaClient {
   saveRecipe(recipe: Readonly<Recipe>): ResultAsync<Recipe, PaprikaClientError>;
   deleteRecipe(uid: RecipeUid): ResultAsync<void, PaprikaClientError>;
   notifySync(): ResultAsync<void, PaprikaClientError>;
+  getSyncStatus(): ResultAsync<Readonly<Record<string, unknown>>, PaprikaClientError>;
 }
 
 class MockPaprikaClient implements IMockPaprikaClient {
@@ -194,6 +195,12 @@ class MockPaprikaClient implements IMockPaprikaClient {
 
   notifySync(): ResultAsync<void, PaprikaClientError> {
     return okAsync(undefined);
+  }
+
+  // Fixed counters: the e2e server boots once per test process against a fresh cache,
+  // so its first cycle reconciles everything regardless (ADR-0029).
+  getSyncStatus(): ResultAsync<Readonly<Record<string, unknown>>, PaprikaClientError> {
+    return okAsync({ categories: 1, pantry: 1, groceryaisles: 1 });
   }
 }
 

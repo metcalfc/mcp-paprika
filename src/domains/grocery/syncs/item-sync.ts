@@ -2,6 +2,7 @@ import type { SyncContribution } from "../../../kernel/sync.js";
 import type { GroceryItemSyncResult } from "../../../paprika/sync-types.js";
 import type { GroceryState } from "../module.js";
 
+import { storeGate } from "../../../kernel/sync.js";
 import { syncReplaceAllEntity } from "../../../paprika/sync.js";
 import { groceryItemsEqual } from "../grocery-item/types.js";
 
@@ -16,6 +17,7 @@ import { groceryItemsEqual } from "../grocery-item/types.js";
 export function groceryItemsSync(state: GroceryState): SyncContribution<GroceryState, "aisle" | "pantry"> {
   return {
     tier: "core",
+    gate: storeGate("groceries", state.items.store),
     reconcile: (ctx) => {
       ctx.infra.log.debug("fetching grocery items");
       return syncReplaceAllEntity({

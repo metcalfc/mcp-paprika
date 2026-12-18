@@ -173,7 +173,7 @@ register(
         // Order matters: lists before items (children reference parent), then the
         // ingredient catalog. All three are core — inside the outer try that aborts the
         // sync cycle on failure.
-        syncs: [groceryListsSync(state), groceryItemsSync(state), groceryIngredientsSync()],
+        syncs: [groceryListsSync(state), groceryItemsSync(state), groceryIngredientsSync(state)],
         flush: () =>
           ResultAsync.combine([
             state.lists.cache.flush(),

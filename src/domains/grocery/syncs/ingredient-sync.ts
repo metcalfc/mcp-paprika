@@ -3,6 +3,7 @@ import { ResultAsync } from "neverthrow";
 import type { SyncContribution } from "../../../kernel/sync.js";
 import type { GroceryState } from "../module.js";
 
+import { storeGate } from "../../../kernel/sync.js";
 import { pruneOrphanCache } from "../../../paprika/sync.js";
 
 /**
@@ -21,14 +22,15 @@ import { pruneOrphanCache } from "../../../paprika/sync.js";
  * also threw on these rows, aborting the whole cycle before meals/menus could sync.)
  *
  * `core` tier — an `err` here aborts the cycle. Returns `void`: ingredient changes
- * aren't counted in the sync change metrics. NO `sweep` — the plain store
- * tracks no pending writes, so there is nothing to sweep; and so (unlike the
- * list/item sync factories) this one takes no `state` — its own store/cache are
- * reached through the `BootCtx` the kernel passes to `reconcile`.
+ * aren't counted in the sync change metrics. NO `sweep`: the plain store tracks no
+ * pending writes, so there is nothing to sweep. Its own store and cache are reached
+ * through the `BootCtx` the kernel passes to `reconcile`; the factory takes `state`
+ * only to build its sync-status gate.
  */
-export function groceryIngredientsSync(): SyncContribution<GroceryState, "aisle" | "pantry"> {
+export function groceryIngredientsSync(state: GroceryState): SyncContribution<GroceryState, "aisle" | "pantry"> {
   return {
     tier: "core",
+    gate: storeGate("groceryingredients", state.ingredients.store),
     reconcile: (ctx) => {
       const { store, cache } = ctx.state.ingredients;
       const { client, log } = ctx.infra;

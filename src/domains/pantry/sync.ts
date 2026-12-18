@@ -2,6 +2,7 @@ import type { SyncContribution } from "../../kernel/sync.js";
 import type { PantrySyncResult } from "../../paprika/sync-types.js";
 import type { PantryState } from "./module.js";
 
+import { storeGate } from "../../kernel/sync.js";
 import { syncReplaceAllEntity } from "../../paprika/sync.js";
 import { pantryItemsEqual } from "./types.js";
 
@@ -20,6 +21,7 @@ import { pantryItemsEqual } from "./types.js";
 export function pantrySync(state: PantryState): SyncContribution<PantryState, "aisle"> {
   return {
     tier: "core",
+    gate: storeGate("pantry", state.store),
     reconcile: (ctx) => {
       const { store, cache } = ctx.state;
       return syncReplaceAllEntity({

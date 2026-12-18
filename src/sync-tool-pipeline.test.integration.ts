@@ -20,6 +20,10 @@ import "./kernel/modules.generated.js";
 const API_BASE = "https://paprikaapp.com/api/v2/sync";
 
 const server = setupServer();
+// Paprika's change counters (ADR-0029). Real Paprika bumps a counter on every change,
+// so a test that mutates server data between cycles bumps this too; otherwise the
+// sync driver correctly concludes nothing changed and skips the fetch.
+let statusCounter = 0;
 const tmp = useTempDir("paprika-sync-tool-");
 
 beforeAll(() => {
@@ -35,7 +39,28 @@ beforeEach(async () => {
   server.resetHandlers();
   // Baseline handlers: always-empty endpoints every test needs. Individual tests
   // override only what they care about via server.use() (last-registered wins in MSW).
+  statusCounter = 0;
   server.use(
+    http.get(`${API_BASE}/status/`, () =>
+      HttpResponse.json({
+        result: Object.fromEntries(
+          [
+            "recipes",
+            "categories",
+            "groceryaisles",
+            "pantry",
+            "grocerylists",
+            "groceries",
+            "groceryingredients",
+            "mealtypes",
+            "meals",
+            "menus",
+            "menuitems",
+            "photos",
+          ].map((key) => [key, statusCounter]),
+        ),
+      }),
+    ),
     http.get(`${API_BASE}/recipes/`, () => HttpResponse.json({ result: [] })),
     http.get(`${API_BASE}/categories/`, () => HttpResponse.json({ result: [] })),
     http.get(`${API_BASE}/groceryaisles/`, () => HttpResponse.json({ result: [] })),
@@ -63,6 +88,7 @@ afterEach(async () => {
 // them). The per-module #57 reconcile coverage lives in the focused kernel sync tests
 // (recipe-sync.test.ts + the syncReplaceAllEntity tests in paprika/sync.test.ts).
 const KERNEL_TEST_CONFIG = {
+  paprika: { email: "test@example.com", password: "password" },
   transport: "stdio",
   sync: { enabled: true, pendingWriteTtl: 60_000, interval: 60_000, recipeFetchConcurrency: 4 },
 } as unknown as PaprikaConfig;
@@ -157,6 +183,7 @@ describe("Sync → Tool Pipeline Integration", () => {
       ).toHaveLength(0);
 
       // Second cycle: recipe-2 ("Salad") appears.
+      statusCounter++; // the server's data changed, so Paprika's counter moved
       await kernel.syncOnce();
       expect(getText(await callTool("search_recipes", { query: "salad", limit: 20 }))).toContain("Salad");
     });
@@ -186,6 +213,7 @@ describe("Sync → Tool Pipeline Integration", () => {
       );
 
       const { kernel, callTool } = await buildKernelHarness(); // cycle 1: both recipes
+      statusCounter++; // the server's data changed, so Paprika's counter moved
       await kernel.syncOnce(); // cycle 2: recipe-2 dropped
 
       expect(getText(await callTool("search_recipes", { query: "pasta", limit: 20 }))).toContain("Pasta");
@@ -271,6 +299,7 @@ describe("Sync → Tool Pipeline Integration", () => {
       // Mutate the server: a new name behind a new hash so the diff detects the change.
       recipeName = "Updated Name";
       recipesHash = "hash-updated";
+      statusCounter++; // as Paprika does on any change
       await kernel.syncOnce(); // cycle 2: re-fetch
 
       expect(getText(await callTool("search_recipes", { query: "updated", limit: 20 }))).toContain("Updated Name");
