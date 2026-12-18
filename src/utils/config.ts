@@ -17,6 +17,7 @@ const ENV_VAR_HINTS: Readonly<Record<string, string>> = {
   "sync.enabled": "PAPRIKA_SYNC_ENABLED",
   "sync.pendingWriteTtl": "PAPRIKA_SYNC_PENDING_WRITE_TTL",
   "sync.recipeFetchConcurrency": "PAPRIKA_SYNC_RECIPE_CONCURRENCY",
+  "sync.localAppDb": "PAPRIKA_LOCAL_APP_DB",
   "photos.fileRoots": "PAPRIKA_PHOTO_FILE_ROOTS",
   transport: "MCP_TRANSPORT",
   "http.port": "MCP_HTTP_PORT",
@@ -215,6 +216,10 @@ export const paprikaConfigSchema = z
         // reliability is the primary constraint, so PaprikaClient warns above its
         // recommended max (high concurrency against one origin risks 429s). See #174.
         recipeFetchConcurrency: z.coerce.number().int().positive().default(5),
+        // Local app mode (ADR-0030): read through the Paprika Mac app's database instead
+        // of the sync API. A path to its Paprika.sqlite, or "auto" for the app's standard
+        // location. Unset (the default) syncs over the network as before.
+        localAppDb: z.string().min(1).optional(),
       })
       .prefault({}),
     // Directories `upload_recipe_photo` may read `{ path }` sources from. Empty (the
@@ -493,6 +498,8 @@ export function buildEnvOverrides(env: NodeJS.ProcessEnv): Record<string, unknow
     sync["pendingWriteTtl"] = env["PAPRIKA_SYNC_PENDING_WRITE_TTL"];
   if (env["PAPRIKA_SYNC_RECIPE_CONCURRENCY"] !== undefined)
     sync["recipeFetchConcurrency"] = env["PAPRIKA_SYNC_RECIPE_CONCURRENCY"];
+  if (env["PAPRIKA_LOCAL_APP_DB"] !== undefined && env["PAPRIKA_LOCAL_APP_DB"] !== "")
+    sync["localAppDb"] = env["PAPRIKA_LOCAL_APP_DB"];
 
   const photos: Record<string, unknown> = {};
   if (env["PAPRIKA_PHOTO_FILE_ROOTS"] !== undefined) photos["fileRoots"] = env["PAPRIKA_PHOTO_FILE_ROOTS"];

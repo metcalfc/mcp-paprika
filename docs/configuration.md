@@ -30,6 +30,7 @@ common to both transports.
 | `PAPRIKA_SYNC_PENDING_WRITE_TTL`  | No       | `"60s"`   | How long a local write is shielded from sync reconciliation           |
 | `PAPRIKA_SYNC_RECIPE_CONCURRENCY` | No       | `5`       | Concurrent recipe fetches during sync (see note below)                |
 | `PAPRIKA_PHOTO_FILE_ROOTS`        | No       | —         | stdio only: directories `upload_recipe_photo` may read files from     |
+| `PAPRIKA_LOCAL_APP_DB`            | No       | —         | Read through the Paprika Mac app's database: a path, or `auto`        |
 | `MCP_TRANSPORT`                   | No       | `"stdio"` | Transport mode: `"stdio"` (CLI clients) or `"http"` (Streamable HTTP) |
 
 When `MCP_TRANSPORT=http`, see [http-transport.md](http-transport.md) and
@@ -105,6 +106,20 @@ warning. The retry and circuit-breaker stack still protects you; tune conservati
 
 If Paprika rate-limits a cold start partway through, the recipes that arrived are kept,
 and sync retries the rest after a short delay rather than waiting `PAPRIKA_SYNC_INTERVAL`.
+
+### Local app mode
+
+On a Mac with the Paprika app installed, set `PAPRIKA_LOCAL_APP_DB=auto` (or the path to
+its `Paprika.sqlite`) to read recipes, groceries, meals, menus and pantry from the app's
+own database instead of Paprika's servers. Each sync cycle then costs a single status
+request, and a fresh install downloads nothing. Writes still go to Paprika, and the app
+picks them up on its next sync. A resource the app is behind on (it isn't running, or
+hasn't synced an edit from another device yet) is read from Paprika until it catches up.
+
+If the database is missing or its layout isn't what this server expects, it logs a
+warning and syncs over the network as usual. Because reads are local and cheap, a shorter
+`PAPRIKA_SYNC_INTERVAL` (for example `2m`) is reasonable in this mode. See
+[ADR-0030](adr/0030-local-app-source.md).
 
 ### Photo uploads from local files
 

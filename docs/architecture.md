@@ -60,6 +60,8 @@ Sync runs once on startup (during `buildKernel`) and then optionally polls (the 
 
 The replace-all reconciles sit behind a **status gate**. At the start of each cycle the driver reads Paprika's per-resource change counters (`GET /sync/status/`, one request) and skips any gated reconcile whose counter hasn't moved since it last applied durably, as long as that store is synced and holds no shielded local writes. Recipes stay ungated: their diff is already one cheap call, and its every-cycle `recipe-changed` event drives discover's self-heal. So a quiet library costs two requests per cycle, and about the same per boot, because gate state persists in `<cacheDir>/sync-status.json`, stamped with a format version and the account. Counters commit only after a successful flush, a failed status read falls back to a full sync, and once a day a cycle ignores the gate entirely. See [ADR-0029](adr/0029-status-gated-sync.md).
 
+**Local app mode** (`PAPRIKA_LOCAL_APP_DB`) swaps where reads come from, below all of that: `PaprikaClient` answers sync GETs from the Paprika Mac app's database (`src/paprika/local-app-source.ts`) for every resource whose server counter the app has already applied, and over the network otherwise. Reconciles, stores and the gate can't tell the difference. Writes always go to the API. See [ADR-0030](adr/0030-local-app-source.md).
+
 A completed cycle reports its per-entity change counts (which feed the cycle's change-count metrics) and pushes no client notification, because the surface has no resources to refresh ([ADR-0026](adr/0026-drop-user-attached-resource-surface.md)). Background sync keeps the local cache warm for the next tool call.
 
 ```mermaid
