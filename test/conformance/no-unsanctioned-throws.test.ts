@@ -57,7 +57,7 @@ const OAUTH_PROTOCOL_TYPES: ReadonlySet<string> = new Set([
 // encloses it must both match, so a future unrelated `execute`/`attempt` added
 // elsewhere in these files can't silently sanction its own throws.
 const COCKATIEL_GOVERNED: ReadonlyArray<readonly [file: string, innerFn: string, outerFn: string]> = [
-  ["src/paprika/client.ts", "attempt", "authenticate"],
+  ["src/paprika/client.ts", "attempt", "login"],
   ["src/paprika/client.ts", "execute", "request"],
   ["src/utils/resilience.ts", "execute", "createResilientExecutor"],
   ["src/features/embeddings.ts", "execute", "embedBatch"],

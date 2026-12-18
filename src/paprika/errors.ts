@@ -4,6 +4,7 @@
  * - PaprikaError: base class for Paprika-specific errors
  * - PaprikaAuthError: authentication failures (extends PaprikaError)
  * - PaprikaAPIError: HTTP errors with status and endpoint (extends PaprikaError)
+ * - PaprikaRateLimitedError: a 429, or its pause still running (extends PaprikaAPIError)
  *
  * The circuit-open surface lives in `src/utils/errors.ts` as the shared
  * `CircuitOpenError` (also used by `EmbeddingClient`); import it from there.
@@ -63,5 +64,21 @@ export class PaprikaAPIError extends PaprikaError {
     this.name = "PaprikaAPIError";
     this.status = status;
     this.endpoint = endpoint;
+  }
+}
+
+/**
+ * Paprika answered 429, or an earlier 429's pause is still running. The client sends
+ * nothing to Paprika until `until` (ADR-0031): a rate-limited account is never retried,
+ * because each retry extends the limit. Reads keep working from the local cache; a
+ * write fails with this error, whose message names when to try again.
+ */
+export class PaprikaRateLimitedError extends PaprikaAPIError {
+  readonly until: Date;
+
+  constructor(endpoint: string, until: Date, options?: ErrorOptions) {
+    super(`Paprika is rate-limiting this account; try again after ${until.toISOString()}`, 429, endpoint, options);
+    this.name = "PaprikaRateLimitedError";
+    this.until = until;
   }
 }

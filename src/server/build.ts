@@ -7,6 +7,7 @@ import type { PaprikaConfig } from "../utils/config.js";
 import type { Notifier } from "./notifier.js";
 
 import { PaprikaClient } from "../paprika/client.js";
+import { PaprikaRateLimitedError } from "../paprika/errors.js";
 import { DEFAULT_PAPRIKA_APP_DB, LocalAppSource } from "../paprika/local-app-source.js";
 import { setDiagLogTarget } from "../telemetry/scope.js";
 import { BRANDING, iconSvgDataUri } from "../utils/branding.js";
@@ -41,6 +42,9 @@ Orientation:
  * via `unwrapAtBoot`, whereas `syncOnce()` swallows everything), so it stays
  * OUTSIDE the kernel (#158). The transports assemble the full kernel `Infra` from
  * this base plus `notifier`, `config`, `indexEvents`, and `generatedImageStore`.
+ *
+ * A rate-limited login is the exception to the fast-fail: boot continues and serves
+ * whatever the disk cache holds, and the client logs in once the pause ends (ADR-0031).
  */
 export async function buildInfraBase(
   config: PaprikaConfig,
@@ -70,8 +74,22 @@ export async function buildInfraBase(
     log.child({ component: "paprika-client" }),
     { recipeFetchConcurrency: config.sync.recipeFetchConcurrency, ...openLocalAppSource(config, log) },
   );
-  unwrapAtBoot(await client.authenticate(), "paprika authentication");
-  log.info("authenticated with paprika");
+  // Bad credentials still fail boot; a rate-limited login does not (ADR-0031): the server
+  // starts from the local cache, and the client logs in once Paprika's pause ends.
+  const auth = await client.authenticate();
+  const rateLimited = auth.match(
+    () => false,
+    (e) => e instanceof PaprikaRateLimitedError,
+  );
+  if (rateLimited) {
+    log.warn(
+      { pausedUntil: client.networkPausedUntil?.toISOString() },
+      "paprika is rate-limiting the login; starting without it and serving any cached data",
+    );
+  } else {
+    unwrapAtBoot(auth, "paprika authentication");
+    log.info("authenticated with paprika");
+  }
 
   return { log, client, cacheDir: getCacheDir() };
 }

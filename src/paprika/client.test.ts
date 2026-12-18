@@ -43,8 +43,8 @@ import { CategoryUidSchema, RecipeUidSchema } from "../domains/recipe/ids.js";
 import { RecipeSchema } from "../domains/recipe/types.js";
 import { CircuitOpenError } from "../utils/errors.js";
 import { REDACT_PATHS, toMessage } from "../utils/log.js";
-import { PaprikaClient } from "./client.js";
-import { PaprikaAPIError, PaprikaAuthError, PaprikaError } from "./errors.js";
+import { DEFAULT_RATE_LIMIT_PAUSE_MS, PaprikaClient, rateLimitPauseMs } from "./client.js";
+import { PaprikaAPIError, PaprikaAuthError, PaprikaError, PaprikaRateLimitedError } from "./errors.js";
 import { computeRecipeHash } from "./recipe-hash.js";
 
 const AUTH_URL = "https://paprikaapp.com/api/v1/account/login/";
@@ -1142,7 +1142,7 @@ describe("PaprikaClient", () => {
       expect(pantryCallCount).toBe(2);
     });
 
-    it.each([429, 500, 502, 503])(
+    it.each([500, 502, 503])(
       "retryable HTTP status %i triggers cockatiel retry",
       async (status: number) => {
         const uid = `pantry-test-6-${status}`;
@@ -2506,5 +2506,125 @@ describe("PaprikaClient", () => {
       expect((error as PaprikaAPIError).status).toBe(400);
       expect((error as PaprikaAPIError).endpoint).toContain("menuitems");
     });
+  });
+});
+
+describe("rate limiting (ADR-0031)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does not retry a 429, and sends nothing more until the pause ends", async () => {
+    let calls = 0;
+    server.use(
+      http.post(`${API_BASE}/pantry/`, () => {
+        calls++;
+        return HttpResponse.json({}, { status: 429, headers: { "Retry-After": "120" } });
+      }),
+    );
+    const client = new PaprikaClient("test@example.com", "password");
+    const t0 = Date.now();
+
+    const first = (await client.savePantryItems([makeCamelCasePantryItem("rl-1")]))._unsafeUnwrapErr();
+    expect(first).toBeInstanceOf(PaprikaRateLimitedError);
+    expect((first as PaprikaRateLimitedError).status).toBe(429);
+    expect(calls).toBe(1);
+    const until = client.networkPausedUntil?.getTime() ?? 0;
+    expect(until - t0).toBeGreaterThanOrEqual(119_000);
+    expect(until - t0).toBeLessThanOrEqual(121_000 + (Date.now() - t0));
+
+    const second = (await client.savePantryItems([makeCamelCasePantryItem("rl-2")]))._unsafeUnwrapErr();
+    expect(second).toBeInstanceOf(PaprikaRateLimitedError);
+    expect(calls).toBe(1);
+  });
+
+  it("resumes once the pause has passed", async () => {
+    let calls = 0;
+    server.use(
+      http.post(`${API_BASE}/pantry/`, () => {
+        calls++;
+        return calls === 1 ? HttpResponse.json({}, { status: 429 }) : HttpResponse.json({ result: true });
+      }),
+    );
+    const client = new PaprikaClient("test@example.com", "password");
+    (await client.savePantryItems([makeCamelCasePantryItem("rl-3")]))._unsafeUnwrapErr();
+
+    const later = Date.now() + DEFAULT_RATE_LIMIT_PAUSE_MS + 1000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    expect(client.networkPausedUntil).toBeUndefined();
+    (await client.savePantryItems([makeCamelCasePantryItem("rl-3")]))._unsafeUnwrap();
+    expect(calls).toBe(2);
+  });
+
+  it("pauses on a rate-limited login without retrying it", async () => {
+    let logins = 0;
+    server.use(
+      http.post(AUTH_URL, () => {
+        logins++;
+        return HttpResponse.json({}, { status: 429 });
+      }),
+    );
+    const client = new PaprikaClient("test@example.com", "password");
+    expect((await client.authenticate())._unsafeUnwrapErr()).toBeInstanceOf(PaprikaRateLimitedError);
+    expect((await client.authenticate())._unsafeUnwrapErr()).toBeInstanceOf(PaprikaRateLimitedError);
+    expect(logins).toBe(1);
+  });
+
+  it("logs in on a 401 when it never had a token (a boot that started rate-limited)", async () => {
+    let logins = 0;
+    server.use(
+      http.post(AUTH_URL, () => {
+        logins++;
+        return HttpResponse.json({ result: { token: "late-token" } });
+      }),
+      http.post(`${API_BASE}/pantry/`, ({ request }) =>
+        request.headers.get("Authorization") === "Bearer late-token"
+          ? HttpResponse.json({ result: true })
+          : HttpResponse.json({}, { status: 401 }),
+      ),
+    );
+    const client = new PaprikaClient("test@example.com", "password");
+    (await client.savePantryItems([makeCamelCasePantryItem("rl-4")]))._unsafeUnwrap();
+    expect(logins).toBe(1);
+  });
+
+  it("after a rate-limited login, concurrent requests share one login once the pause ends", async () => {
+    let logins = 0;
+    let unauthenticated = 0;
+    server.use(
+      http.post(AUTH_URL, () => {
+        logins++;
+        return logins === 1
+          ? HttpResponse.json({}, { status: 429 })
+          : HttpResponse.json({ result: { token: "late-token" } });
+      }),
+      http.post(`${API_BASE}/pantry/`, ({ request }) => {
+        if (request.headers.get("Authorization") !== "Bearer late-token") {
+          unauthenticated++;
+          return HttpResponse.json({}, { status: 401 });
+        }
+        return HttpResponse.json({ result: true });
+      }),
+    );
+    const client = new PaprikaClient("test@example.com", "password");
+    (await client.authenticate())._unsafeUnwrapErr(); // boot: rate-limited
+
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + DEFAULT_RATE_LIMIT_PAUSE_MS + 1000);
+    const results = await Promise.all(
+      ["a", "b", "c"].map((uid) => client.savePantryItems([makeCamelCasePantryItem(`rl-5-${uid}`)])),
+    );
+    for (const r of results) r._unsafeUnwrap();
+    expect(logins).toBe(2); // the boot attempt, then one shared login
+    expect(unauthenticated).toBe(0);
+  });
+
+  it("reads Retry-After as seconds or a date, clamped, with a default", () => {
+    const now = Date.parse("2026-12-18T12:00:00Z");
+    expect(rateLimitPauseMs("120", now)).toBe(120_000);
+    expect(rateLimitPauseMs("Fri, 18 Dec 2026 12:10:00 GMT", now)).toBe(600_000);
+    expect(rateLimitPauseMs("1", now)).toBe(30_000);
+    expect(rateLimitPauseMs("999999", now)).toBe(6 * 60 * 60 * 1000);
+    expect(rateLimitPauseMs(null, now)).toBe(DEFAULT_RATE_LIMIT_PAUSE_MS);
+    expect(rateLimitPauseMs("soon", now)).toBe(DEFAULT_RATE_LIMIT_PAUSE_MS);
   });
 });
